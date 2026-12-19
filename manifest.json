@@ -1,0 +1,10 @@
+{
+    "display_name": "开花啦 · Bloom",
+    "loading_order": 85,
+    "requires": [],
+    "optional": [],
+    "js": "index.js",
+    "css": "style.css",
+    "author": "besoecho",
+    "version": "1.0.0"
+}
