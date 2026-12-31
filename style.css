@@ -1,9 +1,9 @@
 dialog.bl-shell {
     --ink: #304942;
     --leaf: #287460;
-    --border: #dfe7dc;
-    --paper: #fffef9;
-    --mint: #e4f1e5;
+    --border: #e3ebe7;
+    --paper: #ffffff;
+    --mint: #edf6f2;
     --muted: #62746b;
     width: min(520px, calc(100vw - 22px));
     height: min(735px, 86vh);
@@ -13,7 +13,7 @@ dialog.bl-shell {
     padding: 0;
     margin: auto;
     overflow: hidden;
-    background: #f6f7ee;
+    background: #fcfefd;
     color: var(--ink);
     border: 1px solid #fff9;
     border-radius: 22px;
@@ -35,7 +35,7 @@ dialog.bl-shell {
 .bl-shell header {
     flex: none;
     padding: 12px 15px;
-    background: radial-gradient(ellipse at top right, #ffdfb6, transparent 70%), linear-gradient(110deg, #d5f0db, #fff7de);
+    background: linear-gradient(105deg, #e6f6ef, #fbfdfc 68%, #fff6e8);
     border-bottom: 1px solid var(--border);
 }
 .bl-shell .bl-flower { font-size: 28px; color: #e57842; line-height: 1; }
@@ -77,16 +77,15 @@ dialog.bl-shell {
 .bl-shell button.bl-close { font-size: 22px; padding: 0; width: 34px; line-height: 1; }
 .bl-shell .bl-tabs { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
 .bl-shell .bl-tabs button { border-radius: 20px; }
-.bl-shell .bl-list { display: grid; gap: 9px; grid-template-columns: minmax(0, 1fr); }
+.bl-shell .bl-list { display: grid; gap: 0; grid-template-columns: minmax(0, 1fr); }
 .bl-shell .bl-empty { text-align: center; color: var(--muted); padding: 42px 4px; }
 .bl-shell .bl-empty strong { display: block; color: var(--ink); margin: 8px 0 4px; font-size: 17px; }
 .bl-shell .bl-empty button { margin-top: 14px; }
 .bl-shell .bl-bloom { font-size: 50px; color: #ee8957; line-height: 1; text-shadow: 12px -13px #ffcd8366; }
 .bl-shell article {
     background: var(--paper);
-    padding: 11px 12px;
-    border-radius: 15px;
-    border: 1px solid var(--border);
+    padding: 0 3px;
+    border-bottom: 1px solid var(--border);
     overflow-wrap: anywhere;
 }
 .bl-shell article button.bl-name {
@@ -102,15 +101,10 @@ dialog.bl-shell {
     color: var(--ink);
     padding: 0;
 }
-.bl-shell article button[aria-pressed] { min-height: 30px; font-size: 12px; padding: 3px 6px; }
-.bl-shell button[aria-pressed=true] { background: var(--mint); }
 .bl-shell small { font-size: 12px; }
-.bl-shell .bl-new, .bl-shell .bl-done { background: #ffe9cd; color: #965528; padding: 2px 6px; border-radius: 6px; }
-.bl-shell .bl-done { color: var(--leaf); background: var(--mint); }
 .bl-shell .bl-muted { color: var(--muted); }
 .bl-shell p { margin: 4px 0; white-space: pre-wrap; }
-.bl-shell .bl-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; cursor: pointer; }
-.bl-shell .bl-details { padding-top: 9px; margin-top: 9px; border-top: 1px dashed var(--border); }
+.bl-shell .bl-details { padding: 12px; border-radius: 12px; background: #f1f8f5; margin-bottom: 10px; }
 .bl-shell .bl-details b { font-size: 12px; color: var(--leaf); }
 .bl-shell .bl-actions {
     position: sticky;
@@ -151,3 +145,54 @@ dialog.bl-shell {
     .bl-shell .bl-actions { gap: 4px; }
     .bl-shell .bl-actions button { padding-inline: 5px; font-size: 12px; }
 }
+.bl-shell .bl-tabs { flex: 1; min-width: 0; }
+.bl-shell .bl-tabs button:not(.bl-active), .bl-shell button.bl-link {
+    border-color: transparent; background: transparent; padding-inline: 5px;
+}
+.bl-shell .bl-tabs button:not(.bl-active) { color: var(--muted); padding-inline: 9px; }
+.bl-shell button.bl-plus { padding: 0; width: 34px; border-radius: 50%; font-size: 18px; }
+.bl-shell .bl-field, .bl-shell .bl-check { color: var(--ink); }
+.bl-shell .bl-check.bl-switch { font-size: 13px; flex-direction: row-reverse; gap: 6px; }
+.bl-shell .bl-switch input[type=checkbox] {
+    appearance: none; cursor: pointer; box-shadow: none; border: 0; border-radius: 20px;
+    width: 36px; height: 21px; flex-basis: 36px; padding: 3px; background: #bdc9c4;
+}
+.bl-shell .bl-switch input[type=checkbox]:checked { background: var(--leaf); }
+.bl-shell .bl-switch input[type=checkbox]::before {
+    content: ''; display: block; height: 15px; width: 15px; border-radius: 50%; background: white;
+}
+.bl-shell .bl-switch input[type=checkbox]:checked::before { transform: translateX(15px); }
+.bl-shell article button.bl-name {
+    display: flex; align-items: center; gap: 6px; font-size: 15px; min-height: 47px; font-weight: 400;
+}
+.bl-shell article button.bl-name > span {
+    white-space: nowrap; text-overflow: ellipsis; overflow: hidden; flex: 1;
+}
+.bl-shell article button.bl-name::after { content: '›'; color: #769688; font-size: 21px; margin-right: 4px; }
+.bl-shell article button.bl-name[aria-expanded=true]::after { transform: rotate(90deg); }
+.bl-shell .bl-hint { color: var(--muted); font-size: 13px; }
+.bl-shell .bl-details :is(b,small) { display: block; margin: 4px 0; }
+.bl-shell .bl-details strong { font-size: 15px; }
+.bl-shell summary { cursor: pointer; padding: 9px 0; color: var(--leaf); }
+.bl-shell details { background: none; border: 0; padding: 0; box-shadow: none; }
+.bl-shell .bl-more > label { margin: 8px 0; }
+.bl-shell .bl-warning { white-space: normal; color: #875020; border: none; background: #fff5e7; font-size: 13px; }
+.bl-shell :is(.bl-actions,.bl-details .bl-row) { gap: 4px; flex-wrap: wrap; }
+.bl-shell .bl-actions { z-index: 2; padding: 9px 11px; }
+.bl-shell .bl-actions button { padding-inline: 6px; }
+.bl-shell .bl-actions .bl-link { padding-inline: 2px; }
+.bl-shell .bl-link { white-space: normal; overflow-wrap: anywhere; }
+.bl-shell .bl-list article:first-child { border-top: 1px solid var(--border); }
+.bl-shell .bl-list article:last-child { border-bottom: none; }
+.bl-shell .bl-list article { margin: 0; }
+.bl-shell .bl-details p, .bl-shell p { overflow-wrap: anywhere; }
+.bl-shell .bl-details .bl-row { margin-top: 8px; }
+.bl-shell .bl-models .bl-list { gap: 5px; }
+.bl-shell .bl-tabs {
+    mask-image: linear-gradient(to right, #000 calc(100% - 16px), transparent);
+    padding-right: 16px;
+}
+.bl-shell .bl-switch input[type=checkbox]::after { content: none; }
+.bl-shell .bl-details > strong { display: block; }
+.bl-shell .bl-field :is(input,textarea,select) { min-width: 0; }
+.bl-shell .bl-tabs button { scroll-margin-inline-end: 16px; }

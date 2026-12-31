@@ -1,5 +1,5 @@
-import { uid, copy, category, blank, floors, jobs, messages, applyScan, keywords, unique, status, publication } from './archive.js';
-import { ctx, owner, archive, check, save, prefs, publish, api, keyFor, remember, baseUrl, setTarget } from './tavern.js';
+import { uid, copy, category, blank, floors, jobs, messages, applyScan, keywords, unique, contents, sync, manual, versions, rule, rules, applyRules, contextBlocks } from './archive.js';
+import { ctx, owner, archive, check, save, prefs, api, keyFor, remember, baseUrl, onPrompt } from './tavern.js';
 
 let dialog;
 let state;
@@ -117,64 +117,72 @@ function integer(input, min, max) {
     return n;
 }
 
-function pendingIds() {
-    const pending = state.records.filter(r => status(state, r) !== '已注入').map(r => r.id);
-    const removed = state.published.filter(p => !state.records.some(r => r.id === p.id));
-    return pending.concat(removed.map(p => p.id));
+function rowsNow(s = state) {
+    return floors(ctx().chat, s.plain);
 }
 
-function commit(edit, message = '已保存') {
+function commit(edit, message = '已保存', after) {
     const original = state;
     return run(async () => {
         check(original);
-        edit();
-        await save(original);
+        const snapshot = copy(original);
+        try {
+            edit();
+            sync(original, rowsNow(original));
+            await save(original);
+        } catch (err) {
+            Object.assign(original, snapshot);
+            throw err;
+        }
         if (dialog && state === original) {
-            home();
+            lastReport = '';
+            selected.clear();
+            if (after) after();
+            else home();
             notice(message);
         }
     });
 }
 
-function inject(ids) {
-    const original = state;
-    run(async () => {
-        if (!ids.length) throw Error('请先选择档案。');
-        const removed = ids.filter(id => !original.records.some(r => r.id === id));
-        if (removed.length && !confirm('将同时从目标书移除 ' + removed.length + ' 份已删除或合并的旧档案，继续吗？')) return;
-        notice('正在写入世界书…');
-        if (!await publish(original, ids, false)) return notice('已取消');
-        if (dialog && state === original) {
-            selected.clear();
-            home();
-            notice('已注入「' + original.target + '」');
-        }
-    });
+function scanToggle(area, c, after) {
+    const input = toggle(area, '提取', c.enabled);
+    input.setAttribute('aria-label', '提取' + c.name);
+    input.parentElement.classList.add('bl-switch');
+    input.onchange = () => commit(() => { c.enabled = input.checked; },
+        input.checked ? '已开启提取' : '已暂停提取，已有档案的读取方式不变', after);
 }
 
 function home() {
     if (!dialog || !state || currentScan) return;
     const area = screen('档案');
+    const rows = rowsNow();
+    const valid = sync(state, rows);
     const tabs = el('div', '', 'bl-tabs');
-    if (!state.categories.some(c => c.id === active)) active = '';
+    const current = state.categories.find(c => c.id === active);
+    if (!current) active = '';
     for (const c of [{ id: '', name: '全部' }, ...state.categories]) {
         const tab = button(c.name, () => {
             active = c.id;
-            query = '';
+            selected.clear();
+            query = lastReport = '';
             home();
         }, active === c.id ? 'bl-active' : '');
+        tab.setAttribute('aria-pressed', String(active === c.id));
         tabs.append(tab);
     }
-    area.append(tabs);
-    tabs.querySelector('.bl-active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
-    const current = state.categories.find(c => c.id === active);
-    const scope = current ? [current] : state.categories.filter(c => c.enabled);
-    const count = jobs(state, floors(ctx().chat), scope, 'new').length;
-    const scan = line(
-        el('span', '待扫 ' + count + ' 楼', 'bl-muted'),
-        button('选范围', () => rangePage(scope)),
-        button(current ? '扫描本类' : '一键扫描', () => startScan(state, scope, 'new'), 'bl-main'),
-    );
+    const plus = button('＋', () => categoryPage(category()), 'bl-plus');
+    plus.setAttribute('aria-label','添加分类');
+    area.append(line(tabs, plus));
+    requestAnimationFrame(() => tabs.querySelector('.bl-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    const scope = (current ? [current] : state.categories).filter(c => c.enabled);
+    const count = jobs(state, rows, scope, 'new').length;
+    if (current) {
+        const controls = line(button('提取原则', () => categoryPage(current), 'bl-link'));
+        scanToggle(controls, current);
+        controls.prepend(el('small', {match:'按需读取',off:'仅存档',always:'常驻读取'}[current.read], 'bl-muted'));
+        area.append(controls);
+    }
+    if (!state.direct) area.append(button(state.legacy ? '旧版已写入世界书 · 直读暂停，点此设置' : '模型直读已暂停 · 前往设置',settingsPage,'bl-warning'));
     const search = el('input');
     search.type = 'search';
     search.placeholder = '搜名字、关系、地点…';
@@ -182,77 +190,108 @@ function home() {
     search.setAttribute('aria-label', '搜索档案');
     const list = el('div', '', 'bl-list');
     const actions = el('div', '', 'bl-actions');
+    let multi = selected.size > 0;
     const records = () => state.records.filter(r => (!active || active === r.cat) &&
-        [r.name, r.owner, r.fixed, r.dynamic, r.summary, ...r.keys].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+        [r.name, r.hint, r.owner, r.fixed, r.dynamic, r.summary, ...r.keys].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
 
     function updateActions() {
-        const pending = pendingIds();
-        const rows = records();
-        const all = rows.length && rows.every(r => selected.has(r.id));
-        actions.replaceChildren(button(all ? '取消本页' : '全选本页', () => {
-            for (const r of rows) all ? selected.delete(r.id) : selected.add(r.id);
-            refresh();
-        }));
-        if (selected.size) {
-            actions.append(button('清空选择', () => { selected.clear(); refresh(); }));
-            if (selected.size > 1) actions.append(button('合并', mergePage));
-            actions.append(button('注入所选 ' + selected.size, () => inject([...selected]), 'bl-main'));
-        } else {
-            const send = button('全部注入 · ' + pending.length, () => inject(pending), 'bl-main');
-            send.disabled = !pending.length;
-            actions.append(button('分类管理', categoriesPage), send);
+        const matches = records();
+        actions.replaceChildren();
+        if (!multi) {
+            actions.append(button('分类管理', categoriesPage, 'bl-link'), button('多选', () => { multi = true; refresh(); }, 'bl-link'));
+            if (scope.length) {
+                actions.append(button('选范围', () => rangePage(scope), 'bl-link'),
+                    button((current ? '扫描本类' : '一键扫描') + (count ? ' · ' + count : ''), () => startScan(state, scope, 'new'), 'bl-main'));
+            } else actions.append(el('small', '提取已关闭', 'bl-muted'));
+            return;
         }
+        const all = matches.length && matches.every(r => selected.has(r.id));
+        actions.append(button(all ? '取消全选' : '全选', () => {
+            for (const r of matches) all ? selected.delete(r.id) : selected.add(r.id);
+            refresh();
+        }), el('small','已选 ' + selected.size, 'bl-muted'));
+        if (selected.size > 1) actions.append(button('合并', mergePage, 'bl-main'));
+        actions.append(button('完成', () => { selected.clear(); multi = false; refresh(); }));
     }
 
     function refresh() {
-        const rows = records();
+        const matches = records();
         list.replaceChildren();
-        if (!rows.length) {
+        if (!matches.length) {
             const empty = el('div', '', 'bl-empty');
             empty.append(el('div', '✿', 'bl-bloom'), el('strong', query ? '没有找到这份档案' : '故事从这里开花'),
                 el('div', query ? '换个词试试' : '扫描剧情，或手写第一份档案。'));
             if (!query && !prefs().address) empty.append(button('设置独立 API', settingsPage));
             list.append(empty);
         }
-        for (const r of [...rows].reverse()) {
+        for (const r of matches.reverse()) {
             const cat = state.categories.find(c => c.id === r.cat);
             const card = el('article');
-            const pick = el('input');
-            pick.type = 'checkbox';
-            pick.checked = selected.has(r.id);
-            pick.setAttribute('aria-label', '选择 ' + r.name);
-            pick.onchange = () => {
-                if (pick.checked) selected.add(r.id);
-                else selected.delete(r.id);
-                updateActions();
-            };
+            const top = line();
+            if (multi) {
+                const pick = el('input');
+                pick.type = 'checkbox';
+                pick.checked = selected.has(r.id);
+                pick.setAttribute('aria-label', '选择 ' + r.name);
+                pick.onchange = () => {
+                    if (pick.checked) selected.add(r.id);
+                    else selected.delete(r.id);
+                    updateActions();
+                };
+                top.append(pick);
+            }
             const details = el('div', '', 'bl-details');
             details.hidden = true;
-            const title = button(r.name, () => { details.hidden = !details.hidden; }, 'bl-name');
-            const flag = status(state, r);
-            const badge = el('small', flag, flag === '已注入' ? 'bl-done' : 'bl-new');
-            const lock = button(r.locked ? '已锁' : '锁定', () => commit(() => { r.locked = !r.locked; }));
-            lock.setAttribute('aria-pressed', String(r.locked));
-            const subtitle = [cat.name, r.owner, r.floor === null ? '手写' : '第 ' + r.floor + ' 楼'].filter(Boolean).join(' · ');
-            card.append(line(pick, title, badge, lock), el('small', subtitle, 'bl-muted'));
-            const preview = el('p', r.summary || r.fixed || r.dynamic, 'bl-preview');
-            preview.onclick = title.onclick;
-            card.append(preview);
-            const previewEntry = publication(r, cat);
-            for (const [label, value] of [['关键词', previewEntry.keys.join('、')], ['固定信息', r.fixed], ['动态信息', r.dynamic], ['注入预览', previewEntry.content], ['上次内容', r.previous?.summary]]) {
-                if (value) details.append(el('b', label), el('p', value));
-            }
-            details.append(line(button('编辑档案', () => recordPage(r)), button('注入', () => inject([r.id]), 'bl-main')));
-            card.append(details);
+            const title = button('', () => {
+                if (multi) return top.querySelector('input').click();
+                if (!details.childElementCount) fillDetails(details, r, cat, valid);
+                details.hidden = !details.hidden;
+                title.setAttribute('aria-expanded', String(!details.hidden));
+            }, 'bl-name');
+            const label = el('span');
+            label.append(el('strong', r.name));
+            if (r.hint || r.owner) label.append(el('span', '（' + (r.hint || r.owner) + '）', 'bl-hint'));
+            title.append(label);
+            title.setAttribute('aria-expanded', 'false');
+            top.append(title);
+            card.append(top, details);
             list.append(card);
         }
         updateActions();
     }
-
     search.oninput = () => { query = search.value; refresh(); };
-    area.append(scan, line(search, button('＋ 新建', () => recordPage(blank(active || state.categories[0].id)))), list, actions);
+    area.append(line(search, button('＋ 新建', () => recordPage(blank(active || state.categories[0].id)))), list, actions);
     refresh();
     if (lastReport) notice(lastReport);
+}
+
+function fillDetails(box, r, cat, valid) {
+    const meta = [cat.name, r.owner, r.floor == null ? '手写' : '第 ' + r.floor + ' 楼'].filter(Boolean).join(' · ');
+    box.append(el('strong', r.name + (r.hint ? '（' + r.hint + '）' : '')),el('small', meta,'bl-muted'));
+    for (const [key, value] of [['固定信息',r.fixed],['动态信息',r.dynamic],['关键词',r.keys.join('、')]]) {
+        if (value) box.append(el('b',key), el('p',value));
+    }
+    const preview = el('details');
+    preview.append(el('summary','模型读取摘要'),el('p',Array.from(contents(r)).slice(0,cat.limit).join('')));
+    if (!r.fixed && !r.dynamic) preview.open = true;
+    box.append(preview);
+    const older = versions(state,r.id,valid).slice(1);
+    if (older.length) {
+        const history = el('details');
+        history.append(el('summary','历史版本 · ' + older.length));
+        for (const v of older) {
+            history.append(el('b', v.name + ' · ' + (v.floor == null ? '手写' : '第 ' + v.floor + ' 楼')),
+                el('p',unique([v.fixed,v.dynamic,v.summary]).join('\n')),
+                button('以此版编辑', () => recordPage({ ...v, id:r.id, cat:r.cat })));
+        }
+        box.append(history);
+    }
+    const lock = button(r.locked ? '解锁' : '锁定', () => commit(() => state.log.push({lockId:r.id,locked:!r.locked})));
+    box.append(line(button('编辑', () => recordPage(r)), lock, button('删除', () => deleteRecord(r), 'bl-danger')));
+}
+
+function deleteRecord(r) {
+    if (confirm('删除「' + r.name + '」？')) commit(() => manual(state, null, [r.id]),'已删除');
 }
 
 function recordPage(original, merged = []) {
@@ -260,12 +299,13 @@ function recordPage(original, merged = []) {
     const area = screen(merged.length ? '合并档案' : exists ? '编辑档案' : '新建档案');
     const cat = choice(area, '所属分类', state.categories.map(c => [c.id, c.name]), original.cat);
     const name = field(area, '名称', original.name);
+    const hintText = field(area, '括号短注', original.hint, 'text', '身份、用途或进展');
     const keys = field(area, '触发关键词 · 名称会自动加入', original.keys.join('，'), 'text', '多个词用逗号分开');
     const owner = field(area, '持有人 / 归属', original.owner);
     const fixed = field(area, '固定信息', original.fixed, 'area');
     const dynamic = field(area, '动态信息', original.dynamic, 'area');
-    const summary = field(area, '注入正文 · 留空时合并上面两栏', original.summary, 'area');
-    area.append(button('用固定和动态信息重写正文', () => {
+    const summary = field(area, '模型读取摘要 · 留空时合并上面两栏', original.summary, 'area');
+    area.append(button('用固定和动态信息重写摘要', () => {
         summary.value = [fixed.value.trim(), dynamic.value.trim()].filter(Boolean).join('\n');
         size();
     }));
@@ -278,24 +318,20 @@ function recordPage(original, merged = []) {
     area.append(hint);
     for (const input of [cat, fixed, dynamic, summary]) input.oninput = size;
     size();
+    const initialSummary = summary.value;
     const locked = toggle(area, '锁定档案，扫描时跳过', original.locked);
     const actions = line(button('保存档案', () => commit(() => {
-        const r = { ...original, name: name.value.trim(), cat: cat.value, keys: keywords(keys.value), owner: owner.value.trim(),
+        const r = { ...original, hint: hintText.value.trim(), name: name.value.trim(), cat: cat.value, keys: keywords(keys.value), owner: owner.value.trim(),
             fixed: fixed.value.trim(), dynamic: dynamic.value.trim(), summary: summary.value.trim(), locked: locked.checked };
+        if (initialSummary === summary.value && (r.fixed !== original.fixed || r.dynamic !== original.dynamic)) r.summary = '';
         if (!r.name || !(r.fixed || r.dynamic || r.summary)) throw Error('请填写名称和档案内容。');
         if (state.records.some(x => x.id !== r.id && !merged.includes(x.id) && x.cat === r.cat && x.name === r.name)) throw Error('同类已有同名档案。');
-        state.records = state.records.filter(x => x.id !== r.id && !merged.includes(x.id));
-        state.records.push(r);
+        manual(state, r, merged.filter(id => id !== r.id));
         active = r.cat;
         query = '';
         selected.clear();
     }), 'bl-main'));
-    if (exists && !merged.length) actions.prepend(button('删除', () => {
-        if (confirm('删除这份档案？已注入的内容会在下次「全部注入」确认后移除。')) commit(() => {
-            state.records = state.records.filter(x => x.id !== original.id);
-            selected.delete(original.id);
-        });
-    }, 'bl-danger'));
+    if (exists && !merged.length) actions.prepend(button('删除', () => deleteRecord(original), 'bl-danger'));
     area.append(actions);
 }
 
@@ -310,65 +346,109 @@ function mergePage() {
 
 function categoriesPage() {
     const area = screen('分类管理');
-    area.append(el('p', '开关控制一键扫描和自动扫描。单独扫描可以随时使用。', 'bl-muted'));
-    for (const cat of state.categories) {
-        const row = line();
-        const enabled = toggle(row, cat.name, cat.enabled);
-        enabled.onchange = () => run(async () => {
-            check(state);
-            cat.enabled = enabled.checked;
-            await save(state);
-        });
-        row.append(button('编辑', () => categoryPage(cat)));
+    area.append(el('p', '开关只控制提取。点分类名设置提取原则和读取方式。', 'bl-muted'));
+    for (const c of state.categories) {
+        const row = line(button(c.name, () => categoryPage(c), 'bl-link'));
+        scanToggle(row, c, categoriesPage);
         area.append(row);
     }
     area.append(button('＋ 添加分类', () => categoryPage(category()), 'bl-main'));
-    const templates = prefs().templates;
-    if (templates.length) area.append(el('h3', '我的分类模板'));
-    for (const item of templates) {
-        area.append(line(el('span', item.name), button('套用', () => categoryPage({ ...copy(item), id: uid() })),
-            button('删除模板', () => {
-                if (!confirm('删除模板「' + item.name + '」？')) return;
-                templates.splice(templates.indexOf(item), 1);
-                ctx().saveSettingsDebounced();
-                categoriesPage();
-            })));
+    const config = prefs();
+    const packs = config.packs ??= [];
+    area.append(el('h3','跨聊天模板'), el('small','只包含分类规则。套用时更新同名分类、添加新分类，保留其他分类和全部档案。','bl-muted'));
+    const name = field(area,'整套模板名称','','text','输入名称后存为模板');
+    const apply = list => {
+        const imported = rules(list);
+        if (!confirm('套用 ' + imported.length + ' 个分类？同名分类的规则和开关将更新。')) return;
+        commit(() => applyRules(state,imported),'已套用分类模板');
+    };
+    const file = el('input');
+    file.type = 'file';
+    file.accept = '.json,application/json';
+    file.hidden = true;
+    file.onchange = async () => {
+        const f = file.files[0];
+        if (!f) return;
+        file.value = '';
+        try {
+            if (f.size > 1048576) throw Error('模板不能超过 1 MB。');
+            const data = JSON.parse(await f.text());
+            if (!file.isConnected || !dialog?.open) return;
+            if (data?.format !== 'bloom-rules-v2') throw Error('请选择开花啦导出的分类模板。');
+            apply(data.categories);
+        } catch (e) { notice(e instanceof SyntaxError ? 'JSON 格式有误' : e.message,true); }
+    };
+    area.append(file,line(button('保存模板', () => {
+        const title = name.value.trim();
+        if (!title) return notice('请填写整套模板名称。',true);
+        const old = packs.find(p => p.name === title);
+        if (old && !confirm('更新已有模板「' + title + '」？')) return;
+        const item = {name:title, categories:rules(state.categories)};
+        if (old) Object.assign(old,item);
+        else packs.push(item);
+        ctx().saveSettingsDebounced();
+        categoriesPage();
+        notice('已存为跨聊天模板');
+    }), button('导入 JSON', () => file.click()),button('导出 JSON', () => {
+        const json = JSON.stringify({format:'bloom-rules-v2',categories:rules(state.categories)},null,2);
+        const a = el('a');
+        a.href = URL.createObjectURL(new Blob([json],{type:'application/json'}));
+        a.download = 'Bloom-rules.json';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href),30000);
+    })));
+    for (const group of [packs,config.templates ?? []]) {
+        if (group.length) area.append(el('h3',group === packs ? '整套模板' : '单类模板'));
+        for (const item of group) {
+            area.append(line(el('span',item.name),button('套用', () => apply(item.categories ?? [item])),
+                button('删除', () => {
+                    if (!confirm('删除模板「' + item.name + '」？')) return;
+                    group.splice(group.indexOf(item),1);
+                    ctx().saveSettingsDebounced();
+                    categoriesPage();
+                })));
+        }
     }
 }
 
 function categoryPage(c) {
-    const area = screen('分类设置');
-    const name = field(area, '分类名', c.name);
-    const prompt = field(area, '提取要求与档案格式', c.prompt, 'area', '例如每部戏一份，记录剧名、角色、导演和拍摄进度');
-    const group = choice(area, '世界书条目', [['one', '每份档案一条'], ['all', '整个分类合并一条'], ['owner', '按持有人合并']], c.mode);
-    const blue = toggle(area, '蓝灯常驻 · 关闭时用关键词触发', c.blue);
-    const keys = field(area, '附加关键词', c.keys.join('，'));
-    const pos = choice(area, '插入位置', ['角色定义之前', '角色定义之后', '作者注上方', '作者注下方', '指定深度', '示例消息之前', '示例消息之后'].map((t, i) => [i, t]), c.position);
-    const depth = field(area, '深度', c.depth, 'number');
-    const order = field(area, '顺序', c.order, 'number');
-    const limit = field(area, '每份注入正文上限（字）', c.limit, 'number');
-    const template = toggle(area, '另存为跨聊天模板（同名时更新）', false);
+    const exists = state.categories.includes(c);
+    const area = screen(exists ? '提取原则' : '添加分类');
+    const name = field(area,'分类名称',c.name);
+    const prompt = field(area,'提取原则',c.prompt,'area','提取哪些信息？一份档案对应什么？');
+    const enabled = toggle(area,'启用提取',c.enabled);
+    const read = choice(area,'模型读取',[['match','按需 · 匹配最近剧情'],['always','常驻 · 优先读取'],['off','仅存档 · 不发给剧情模型']],c.read);
+    const more = el('details','','bl-more');
+    more.append(el('summary','更新原则、展示与读取设置'));
+    const update = field(more,'更新原则',c.update,'area');
+    const hint = field(more,'展示格式 · 名称（括号内显示什么）',c.hint);
+    const keys = field(more,'该类通用触发词 · 逗号分隔',c.keys.join('，'));
+    const depth = field(more,'插入深度 · 0 为消息末尾',c.depth,'number');
+    const order = field(more,'同等条件下的顺序 · 数字小优先',c.order,'number');
+    const limit = field(more,'单份摘要上限（字）',c.limit,'number');
+    const template = toggle(more,'另存为跨聊天单类模板（覆盖同名）',false);
+    area.append(more);
     const actions = line(button('保存分类', () => commit(() => {
-        const updated = { ...c, name: name.value.trim(), prompt: prompt.value.trim(), mode: group.value, blue: blue.checked,
-            keys: keywords(keys.value), position: Number(pos.value), depth: integer(depth, 0, 999), order: integer(order, 0, 99999), limit: integer(limit, 1, 10000) };
-        if (!updated.name || !updated.prompt) throw Error('请填写分类名与提取要求。');
-        if (state.categories.some(x => x.name === updated.name && x.id !== c.id)) throw Error('已有这个分类，请换一个名称。');
+        const updated = rule({ name:name.value, prompt:prompt.value, read:read.value,
+            enabled:enabled.checked, update:update.value, hint:hint.value, keys:keywords(keys.value),
+            depth:integer(depth,0,999), order:integer(order,0,99999), limit:integer(limit,1,10000) }, c.id);
+        const list = state.categories.filter(x => x.id !== c.id);
+        rules([...list,updated]);
         if (template.checked) {
-            prefs().templates = [...prefs().templates.filter(t => t.name !== updated.name), copy(updated)];
+            prefs().templates = [...(prefs().templates ?? []).filter(t => t.name !== updated.name),copy(updated)];
             ctx().saveSettingsDebounced();
         }
-        if (state.categories.includes(c)) Object.assign(c, updated);
+        if (exists) Object.assign(c,updated);
         else state.categories.push(updated);
         active = c.id;
         query = '';
     }), 'bl-main'));
-    if (state.categories.includes(c)) actions.prepend(button('删除分类', () => {
-        if (state.categories.length === 1 || state.records.some(r => r.cat === c.id)) return notice('至少保留一类，删除前先移出该类档案。', true);
+    if (exists) actions.prepend(button('删除分类', () => {
+        if (state.categories.length === 1 || state.records.some(r => r.cat === c.id)) return notice('至少保留一类，删除前先移出该类档案。',true);
         if (confirm('删除空分类「' + c.name + '」？')) commit(() => {
-            state.categories.splice(state.categories.indexOf(c), 1);
-            delete state.seen[c.id];
+            state.categories.splice(state.categories.indexOf(c),1);
         });
-    }, 'bl-danger'));
+    },'bl-danger'));
     area.append(actions);
 }
 
@@ -409,31 +489,42 @@ function settingsPage() {
     address.oninput = () => { token.value = ''; models.replaceChildren(); };
     token.oninput = () => models.replaceChildren();
     area.append(fetchButton, models, el('h3', '当前聊天'));
-    const automatic = toggle(area, '每隔指定楼层自动扫描', state.auto);
+    const automatic = toggle(area, '自动扫描最近一组未扫楼层（不补扫旧楼）', state.auto);
     const interval = field(area, '间隔 · 按可读楼层计', state.interval, 'number');
-    const injectAfter = toggle(area, '扫描后自动注入本次新增或修改的档案', state.inject);
-    const names = unique([...(ctx().getWorldInfoNames?.() ?? []), ctx().chatMetadata.world_info, state.target]);
-    const target = choice(area, '目标世界书', [['', '首次注入时新建专属世界书'], ...names.map(n => [n, n])], state.target);
-    const bind = toggle(area, '注入时绑定到当前聊天', state.bind);
-    bind.disabled = !target.value;
-    target.onchange = () => {
-        bind.disabled = !target.value;
-        if (bind.disabled) bind.checked = true;
-    };
-    area.append(el('p', '扫描会将选中范围内的玩家消息、角色正文和相关旧档案发给独立接口。切换目标后，旧书保留原内容。', 'bl-muted'));
+    const batchSize = field(area,'每批最多扫描楼数',state.batchSize,'number');
+    const plain = toggle(area,'没有 <content> 时也读取普通角色正文',state.plain);
+    area.append(el('small','扫描会向独立接口发送所选楼层、角色和玩家名、开启提取的相关分类规则及档案。自动扫描可能产生费用。','bl-muted'));
+    area.append(el('h3','模型直读 · 聊天补全'));
+    if (state.legacy) area.append(el('p','旧世界书仍保留。请先停用书中由开花啦写入的条目，再开启直读，避免重复。','bl-warning'));
+    const direct = toggle(area,'生成前自动带入档案',state.direct);
+    const lookback = field(area,'按需匹配最近几层正文',state.lookback,'number');
+    const budget = field(area,'每次读取总字数上限（超限跳过整条）',state.budget,'number');
+    const preview = el('div');
+    area.append(button('预览已保存的读取设置', () => {
+        if (preview.childElementCount) return preview.replaceChildren();
+        previewPage(preview);
+    }),preview);
     area.append(button('保存设置', () => commit(() => {
         const base = address.value.trim() ? baseUrl(address.value) : '';
-        const every = integer(interval, 1, 10000);
-        if (automatic.checked && (!base || !model.value.trim() || !token.value.trim())) throw Error('请先配置独立 API。');
-        setTarget(state, target.value);
-        remember(base, token.value.trim(), model.value.trim());
-        Object.assign(state, { target: target.value, bind: bind.checked, auto: automatic.checked, interval: every, inject: injectAfter.checked });
+        const settings = { auto:automatic.checked, interval:integer(interval,1,10000), batchSize:integer(batchSize,1,100),
+            plain:plain.checked, direct:direct.checked, lookback:integer(lookback,1,200), budget:integer(budget,100,100000) };
+        if (settings.auto && (!base || !model.value.trim() || !token.value.trim())) throw Error('请先配置独立 API。');
+        remember(base,token.value.trim(),model.value.trim());
+        Object.assign(state,settings);
     }), 'bl-main'));
+}
+
+function previewPage(area) {
+    const rows = rowsNow();
+    sync(state,rows);
+    const blocks = contextBlocks(state,rows);
+    if (!blocks.length) area.append(el('p',state.direct ? '当前没有符合条件且在字数上限内的档案。' : '模型直读已暂停。'));
+    for (const b of blocks) area.append(el('h3','深度 ' + b.depth),el('p',b.content));
 }
 
 function rangePage(scope) {
     const area = screen('扫描范围');
-    const rows = floors(ctx().chat);
+    const rows = rowsNow();
     area.append(el('p', scope.map(c => c.name).join(' · ') || '请先开启分类'));
     const range = choice(area, '按酒馆原楼号选择', [['new', '未扫及有变化的楼层'], ['recent', '最近 N 个可读楼层'], ['span', '指定楼号区间'], ['all', '全部可读楼层']], 'new');
     const recent = field(area, '最近几楼', 5, 'number');
@@ -444,7 +535,7 @@ function rangePage(scope) {
         from.parentElement.hidden = to.parentElement.hidden = range.value !== 'span';
     };
     range.onchange();
-    area.append(el('p', '读玩家消息和角色 <content> 正文，跳过隐藏楼层。重新扫旧楼时，请留意人物和物品的最新状态。', 'bl-muted'));
+    area.append(el('p', '优先读 <content> 正文，跳过隐藏和系统消息。回扫旧楼时请核对最新状态。', 'bl-muted'));
     area.append(button('开始扫描', () => {
         try {
             let chosen = range.value;
@@ -460,51 +551,66 @@ function rangePage(scope) {
 }
 
 function startScan(original, scope, range, automatic = false) {
-    if (!scope.length) return notice('请先开启要扫描的分类。', true);
+    scope = scope.filter(c => c.enabled);
+    if (!scope.length) return notice('请先开启要扫描的分类。',true);
     const { address, model } = prefs();
     if (!address || !model || !keyFor(address)) {
         if (!automatic) settingsPage();
-        return notice('请先填写独立接口、密钥和模型。', true);
+        return notice('请先填写独立接口、密钥和模型。',true);
     }
     return run(async () => {
         check(original);
-        const rows = floors(ctx().chat);
-        const work = jobs(original, rows, scope, range);
+        const rows = rowsNow(original);
+        sync(original,rows);
+        const work = automatic ? jobs(original,rows.filter(r => range.has(r.n)),scope,'new')
+            : jobs(original,rows,scope,range);
         if (!work.length) return notice('这个范围没有待扫描的可读楼层。');
+        const size = original.batchSize;
+        const total = Math.ceil(work.length / size);
+        if (!automatic && total > 1 && !confirm('扫描 ' + work.length + ' 楼，分 ' + total + ' 次请求独立接口。每批成功后保存，继续吗？')) return;
         const controller = new AbortController();
         currentScan = controller;
-        const timeout = setTimeout(() => controller.abort(), 180000);
+        let done = 0;
+        const changed = new Set();
+        const before = new Set(original.records.map(r => r.id));
         if (dialog) dialog.querySelector('.bl-stop').hidden = false;
-        notice('正在读 ' + work.length + ' 楼剧情…');
-        let changed;
         try {
-            const answer = await api(address, keyFor(address), model, messages(original, scope, work, ctx()), controller.signal);
-            check(original);
-            if (controller.signal.aborted) return;
-            const latest = new Map(floors(ctx().chat).map(r => [r.n, r.stamp]));
-            const used = new Set(work.map(r => r.n));
-            if (rows.some(r => used.has(r.n) && latest.get(r.n) !== r.stamp)) throw Error('扫描期间剧情有改动，请重新扫描。');
-            const result = applyScan(original, rows, work, answer);
-            changed = result.changed;
-            Object.assign(original, result.next);
-            await save(original);
+            for (let i = 0; i < work.length; i += size) {
+                const part = work.slice(i,i+size);
+                notice('正在扫描第 ' + (i / size + 1) + ' / ' + total + ' 批 · 已保存 ' + done + ' 楼');
+                const timeout = setTimeout(() => controller.abort(),180000);
+                let answer;
+                try {
+                    answer = await api(address,keyFor(address),model,messages(original,scope,part,ctx()),controller.signal);
+                } finally { clearTimeout(timeout); }
+                check(original);
+                controller.signal.throwIfAborted();
+                const latest = new Map(rowsNow(original).map(r => [r.n,r.stamp]));
+                if (rows.some(r => latest.get(r.n) !== r.stamp)) throw Error('扫描期间剧情有改动，请重新扫描。');
+                const result = applyScan(original,rows,part,answer);
+                const snapshot = { ...original };
+                Object.assign(original,result.next);
+                try { await save(original); }
+                catch (err) { Object.assign(original,snapshot); throw err; }
+                done += part.length;
+                for (const id of result.changed) changed.add(id);
+                controller.signal.throwIfAborted();
+            }
+        } catch (e) {
+            throw Error(explain(e) + (done ? ' 已保存前 ' + done + ' 楼。' : ''));
         } finally {
             currentScan = null;
-            clearTimeout(timeout);
+            if (dialog && state === original) {
+                query = '';
+                selected.clear();
+                lastReport = '';
+                home();
+            }
         }
-        const added = original.records.filter(r => changed.includes(r.id) && !r.previous).length;
-        lastReport = '已扫 ' + work.length + ' 楼 · 新增 ' + added + ' · 修改 ' + (changed.length - added);
-        if (dialog && state === original) {
-            active = scope.length === 1 ? scope[0].id : '';
-            query = '';
-            selected.clear();
-            home();
-        }
-        if (original.inject && changed.length) {
-            if (await publish(original, changed, automatic)) lastReport += ' · 已注入';
-        }
-        if (dialog && state === original) home();
-        else window.toastr?.success(lastReport, '开花啦');
+        const added = [...changed].filter(id => !before.has(id)).length;
+        const report = '已扫 ' + done + ' 楼 · 新增 ' + added + ' · 修改 ' + (changed.size - added);
+        if (dialog && state === original) notice(lastReport = report);
+        else window.toastr?.success(report,'开花啦');
     });
 }
 
@@ -512,9 +618,14 @@ function scheduleScan() {
     clearTimeout(autoTimer);
     autoTimer = setTimeout(() => {
         const book = ctx().chatMetadata?.bloomArchive;
-        if (!book?.auto || book.owner !== owner() || busy || (dialog && mode !== '档案')) return;
+        if (!book || book.schema !== 2 || !book.auto || book.owner !== owner() || busy || (dialog && mode !== '档案')) return;
+        const rows = rowsNow(book);
+        sync(book,rows);
         const scope = book.categories.filter(cat => cat.enabled);
-        if (jobs(book, floors(ctx().chat), scope, 'new').length >= book.interval) startScan(book, scope, 'new', true);
+        const recent = rows.slice(-book.interval);
+        if (jobs(book, recent, scope, 'new').length >= book.interval) {
+            startScan(book, scope, new Set(recent.map(r => r.n)), true);
+        }
     }, 900);
 }
 
@@ -546,6 +657,7 @@ function open() {
     document.body.append(shell);
     home();
     shell.showModal();
+    if (!ctx().eventTypes.CHAT_COMPLETION_PROMPT_READY) notice('当前酒馆缺少聊天补全读取接口。',true);
 }
 
 function init() {
@@ -574,6 +686,13 @@ function init() {
     };
     menu.append(entry);
     const { eventSource, eventTypes } = ctx();
+    if (eventTypes.CHAT_COMPLETION_PROMPT_READY) eventSource.on(eventTypes.CHAT_COMPLETION_PROMPT_READY, onPrompt);
+    for (const type of [eventTypes.MESSAGE_DELETED,eventTypes.MESSAGE_SWIPED,eventTypes.MESSAGE_EDITED].filter(Boolean)) {
+        eventSource.on(type, () => {
+            currentScan?.abort();
+            if (dialog?.open && mode === '档案' && !busy && state === ctx().chatMetadata?.bloomArchive) home();
+        });
+    }
     eventSource.on(eventTypes.CHAT_CHANGED, () => {
         clearTimeout(autoTimer);
         currentScan?.abort();

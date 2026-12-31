@@ -1,4 +1,4 @@
-import { fresh, plan, uid, writeEntries } from './archive.js';
+import { fresh, migrate, uid, floors, sync, contextBlocks, insertBlocks } from './archive.js';
 
 export const ctx = () => SillyTavern.getContext();
 export const prefs = () => ctx().extensionSettings.bloomArchive ??= { templates: [] };
@@ -60,27 +60,32 @@ export function archive() {
     if (!current) return null;
     const meta = ctx().chatMetadata;
     const state = meta.bloomArchive ??= fresh(current);
-    // SillyTavern copies metadata into branches. Give each branch its own publication identity.
+    migrate(state);
     if (state.owner !== current) {
-        if (state.target && meta.world_info === state.target && state.created) delete meta.world_info;
-        Object.assign(state, { owner: current, id: uid(), target: '', created: false, published: [], history: [], auto: false, inject: false, bind: true });
-        delete state.pendingName;
-        ctx().saveMetadataDebounced?.();
+        Object.assign(state, { owner: current, id: uid(), auto: false });
     }
+    sync(state, floors(ctx().chat, state.plain));
     return state;
 }
 
-export function setTarget(state, name) {
-    if (name === state.target) return;
-    const history = state.history ??= [];
-    if (state.target) history.push({ name: state.target, id: state.id, created: state.created, published: state.published });
-    const index = history.findIndex(book => book.name === name);
-    const previous = index < 0 ? null : history.splice(index, 1)[0];
-    state.target = name;
-    state.published = previous?.published ?? [];
-    state.created = previous?.created ?? false;
-    state.id = previous?.id ?? uid();
-    delete state.pendingName;
+const sent = new WeakSet();
+export function onPrompt(event) {
+    if (event?.dryRun || !Array.isArray(event?.chat) || sent.has(event.chat)) return;
+    try {
+        const c = ctx();
+        const s = c.chatMetadata?.bloomArchive;
+        if (!s || !owner() || event.chat === c.chat) return;
+        // Reading during a generation must never rewrite chat messages or their metadata.
+        const view = s.schema === 2 ? { ...s } : migrate(structuredClone(s));
+        if (!view.direct) return;
+        const rows = floors(c.chat, view.plain);
+        sync(view, rows);
+        const blocks = contextBlocks(view, rows);
+        insertBlocks(event.chat, blocks);
+        sent.add(event.chat);
+    } catch (e) {
+        console.warn('[Bloom] 跳过本次档案读取', e);
+    }
 }
 
 export function check(state) {
@@ -93,61 +98,3 @@ export async function save(state) {
     check(state);
 }
 
-function sameEntries(actual, expected) {
-    return JSON.stringify(actual?.entries) === JSON.stringify(expected.entries);
-}
-
-export async function publish(state, ids, automatic) {
-    check(state);
-    const wi = await import('/scripts/world-info.js');
-    check(state);
-    const c = ctx();
-    const bound = c.chatMetadata.world_info;
-    let name = state.target;
-    if (state.bind && bound && bound !== name) {
-        if (automatic) throw Error('当前聊天已有绑定，请在设置里选择目标，再手动注入一次。');
-        if (!confirm('当前聊天绑定了「' + bound + '」。改绑到「' + (name || '新专属世界书') + '」？原书会保留。')) return false;
-    }
-    const change = plan(state, ids);
-    if (!change.affected.size) throw Error('没有需要注入的档案。');
-    const creating = !name;
-    if (creating) {
-        name = state.pendingName || '开花啦-' + String(c.name2 || '聊天').replace(/[^\p{L}\p{N}]/gu, '').slice(0, 16) + '-' + state.id;
-        state.pendingName = name;
-        await save(state);
-    }
-    const names = c.getWorldInfoNames?.() ?? wi.world_names;
-    if (!creating && !names.includes(name)) throw Error('目标世界书已改名或被移除，请重新选择。');
-    const data = await post('worldinfo/get', { name });
-    check(state);
-    if (!data?.entries || typeof data.entries !== 'object') throw Error('无法读取目标世界书。');
-    if (creating && Object.keys(data.entries).length && !Object.values(data.entries).some(e => e.bloomId?.startsWith(state.id + '/'))) {
-        throw Error('专属书名已被占用，请在设置里选择目标。');
-    }
-    const cached = wi.worldInfoCache?.get(name);
-    if (cached && !sameEntries(cached, data)) throw Error('世界书有未同步修改，请保存世界书后刷新再试。');
-    writeEntries(data, state, change, () => wi.createWorldInfoEntry(name, data));
-    try {
-        await wi.saveWorldInfo(name, data, true);
-        const stored = await post('worldinfo/get', { name });
-        if (!sameEntries(stored, data)) throw Error('世界书写入未通过核对，请重试。');
-    } catch (err) {
-        wi.worldInfoCache?.delete(name);
-        throw err;
-    }
-    if (creating) await wi.updateWorldInfoList();
-    check(state);
-    if (state.bind && c.chatMetadata.world_info !== bound) throw Error('聊天绑定有变动，请检查后重新注入。');
-    if (state.bind) {
-        c.chatMetadata.world_info = name;
-        document.querySelectorAll('.chat_lorebook_button').forEach(button => button.classList.add('world_set'));
-    }
-    state.target = name;
-    if (creating) state.created = true;
-    delete state.pendingName;
-    state.published = change.published;
-    for (const r of state.records) if (ids.includes(r.id)) delete r.previous;
-    await save(state);
-    wi.reloadEditor?.(name);
-    return true;
-}
