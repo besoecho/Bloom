@@ -10,9 +10,9 @@ dialog.bl-shell {
     --grid: rgba(129,152,188,.036);
     width: min(520px, calc(100vw - 20px));
     height: min(735px, 86vh);
-    height: min(735px, 86dvh);
+    height: min(735px, 86svh);
     max-width: none;
-    max-height: 92dvh;
+    max-height: 92svh;
     padding: 0;
     margin: auto;
     overflow: hidden;
@@ -36,6 +36,13 @@ dialog.bl-shell {
 .bl-shell[open] { display: flex; flex-direction: column; }
 .bl-shell::backdrop { background: #24335545; backdrop-filter: blur(4px); }
 .bl-shell *, dialog.bl-shell { box-sizing: border-box; text-shadow: none; }
+dialog.bl-shell, .bl-shell *, .bl-shell *::before, .bl-shell *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+    overscroll-behavior: none;
+    overflow-anchor: none;
+}
 .bl-shell [hidden] { display: none !important; }
 .bl-shell header, .bl-shell .bl-row, .bl-shell .bl-actions, .bl-shell .bl-check {
     display: flex;
@@ -71,11 +78,22 @@ dialog.bl-shell {
     padding: 6px 10px 0;
     margin: 0; border: 0; flex: 1;
     min-width: 0; min-height: 0;
-    overflow: auto; overscroll-behavior: contain;
+    overflow: auto;
     scrollbar-width: thin; scrollbar-color: #bbcbe5 transparent;
 }
 .bl-shell fieldset > * { flex-shrink: 0; }
 .bl-shell fieldset::after { content: ''; display: block; flex: none; }
+.bl-shell fieldset.bl-home { overflow: hidden; }
+.bl-shell fieldset.bl-home::after { display: none; }
+.bl-shell fieldset.bl-home > .bl-list {
+    display: block; flex: 1 1 0; min-height: 0;
+    overflow: hidden auto; scrollbar-width: thin; scrollbar-color: #bbcbe5 transparent;
+}
+.bl-shell .bl-home > .bl-list, .bl-shell .bl-tabs { touch-action: pinch-zoom; }
+@media (max-height: 400px) {
+    .bl-shell fieldset.bl-home { overflow-y: auto; }
+    .bl-shell fieldset.bl-home > .bl-list { min-height: 70px; }
+}
 .bl-shell .bl-row { justify-content: space-between; min-width: 0; }
 .bl-shell .bl-row > :first-child:not(button, input) { flex: 1; overflow-wrap: anywhere; }
 .bl-shell button {
@@ -169,7 +187,6 @@ dialog.bl-shell {
 .bl-shell .bl-details strong { font-weight: 500; }
 .bl-shell .bl-details .bl-row { margin-top: 6px; flex-wrap: wrap; }
 .bl-shell .bl-actions {
-    position: sticky; bottom: 0; z-index: 2;
     margin: auto -10px 0; padding: 6px 9px;
     background: #fbfdff; border-top: 1px solid #ccdaee;
     justify-content: space-between; flex-wrap: wrap; gap: 3px;
@@ -191,17 +208,22 @@ dialog.bl-shell {
 .bl-shell textarea { height: 96px; resize: vertical; }
 .bl-shell .bl-check { cursor: pointer; min-height: 28px; color: var(--ink); }
 .bl-shell input[type=checkbox] { margin: 0; flex: 0 0 15px; width: 15px; height: 15px; accent-color: var(--blue); }
-.bl-shell .bl-check.bl-switch { font-size: .93em; flex-direction: row-reverse; }
-.bl-shell .bl-switch input[type=checkbox] {
-    appearance: none; cursor: pointer; box-shadow: none; border: 0; border-radius: 20px;
-    width: 32px; height: 18px; flex-basis: 32px; padding: 3px; background: #b8c1cf;
+.bl-shell button.bl-switch {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    flex: none; padding: 0; min-height: 32px;
+    color: var(--ink); background: transparent; border: 0;
 }
-.bl-shell .bl-switch input[type=checkbox]:checked { background: #6982af; }
-.bl-shell .bl-switch input[type=checkbox]::before {
-    content: ''; display: block; height: 12px; width: 12px; border-radius: 50%; background: white;
+.bl-shell .bl-title:has(+ .bl-power:not([hidden])) { flex: 0 1 auto; }
+.bl-shell .bl-power { margin-right: auto; min-width: 40px; }
+.bl-shell .bl-switch::before, .bl-shell .bl-switch::after { content: none !important; }
+.bl-shell .bl-track {
+    display: flex; align-items: center; flex: none; width: 34px; height: 20px;
+    padding: 3px; border-radius: 10px; background: #a4afc1;
 }
-.bl-shell .bl-switch input[type=checkbox]::after { content: none; }
-.bl-shell .bl-switch input[type=checkbox]:checked::before { transform: translateX(14px); }
+.bl-shell .bl-knob {
+    display: block; width: 14px; height: 14px; border-radius: 50%; background: white;
+}
+.bl-shell .bl-switch[aria-checked=true] .bl-track { background: #6982af; justify-content: flex-end; }
 .bl-shell :focus-visible { outline: 2px solid #819bd0; outline-offset: -1px; }
 .bl-shell .bl-notice:not(:empty) { flex: none; padding: 6px 10px; background: var(--mist); font-size: .91em; overflow-wrap: anywhere; }
 .bl-shell .bl-models:empty { display: none; }

@@ -1,5 +1,5 @@
 import { uid, copy, category, blank, floors, jobs, messages, applyScan, keywords, unique, contents, sync, manual, versions, rule, rules, applyRules, contextBlocks } from './archive.js';
-import { ctx, owner, archive, check, save, prefs, api, keyFor, remember, baseUrl, onPrompt } from './tavern.js';
+import { ctx, owner, archive, check, save, prefs, bloomEnabled, api, keyFor, remember, baseUrl, onPrompt } from './tavern.js';
 
 let dialog;
 let state;
@@ -27,6 +27,7 @@ function button(text, action, style = '') {
 }
 
 function notice(message, error = false) {
+    if (message && !bloomEnabled()) return;
     if (dialog?.open) {
         const bar = dialog.querySelector('.bl-notice');
         bar.textContent = message;
@@ -63,9 +64,13 @@ function screen(title) {
     const area = dialog.querySelector('fieldset');
     area.replaceChildren();
     area.scrollTop = 0;
+    area.classList.toggle('bl-home', title === '档案');
+    const power = dialog.querySelector('.bl-power');
+    power.hidden = title !== '档案';
+    power.setAttribute('aria-checked', String(bloomEnabled()));
     dialog.querySelector('.bl-title').textContent = title === '档案' ? '开花啦' : title;
     dialog.querySelector('.bl-back').hidden = title === '档案';
-    dialog.querySelector('.bl-settings').hidden = title !== '档案';
+    dialog.querySelector('.bl-settings').hidden = title !== '档案' || !bloomEnabled() || !state;
     notice('');
     return area;
 }
@@ -144,17 +149,66 @@ function commit(edit, message = '已保存', after) {
     });
 }
 
+function switchButton(label, checked, action, caption = '') {
+    const control = button(caption, action, 'bl-switch');
+    control.setAttribute('role', 'switch');
+    control.setAttribute('aria-label', label);
+    control.setAttribute('aria-checked', String(checked));
+    const track = el('span', '', 'bl-track');
+    track.setAttribute('aria-hidden', 'true');
+    track.append(el('span', '', 'bl-knob'));
+    control.append(track);
+    return control;
+}
+
 function scanToggle(area, c, after) {
-    const input = toggle(area, '提取', c.enabled);
-    input.setAttribute('aria-label', '提取' + c.name);
-    input.parentElement.classList.add('bl-switch');
-    input.onchange = () => commit(() => { c.enabled = input.checked; },
-        input.checked ? '已开启提取' : '已暂停提取，已有档案的读取方式不变', after);
+    const next = !c.enabled;
+    area.append(switchButton('提取' + c.name, c.enabled, () =>
+        commit(() => { c.enabled = next; }, next ? '已开启提取' : '已暂停提取，已有档案的读取方式不变', after), '提取'));
+}
+
+function togglePower() {
+    const next = !bloomEnabled();
+    prefs().enabled = next;
+    ctx().saveSettingsDebounced();
+    clearTimeout(autoTimer);
+    if (!next) currentScan?.abort();
+    else state = archive();
+    lastReport = '';
+    selected.clear();
+    home();
+}
+
+// Move only as far as the finger travels. Leave taps and pinch zoom to the browser.
+function followTouch(element, horizontal = false) {
+    const axis = horizontal ? 'clientX' : 'clientY';
+    const offset = horizontal ? 'scrollLeft' : 'scrollTop';
+    let start, initial;
+    element.addEventListener('touchstart', event => {
+        start = event.touches.length === 1 ? event.touches[0][axis] : null;
+        initial = element[offset];
+    }, { passive: true });
+    element.addEventListener('touchmove', event => {
+        if (event.touches.length !== 1) start = null;
+        if (start === null) return;
+        const delta = start - event.touches[0][axis];
+        if (Math.abs(delta) < 3 && element[offset] === initial) return;
+        if (event.cancelable) event.preventDefault();
+        element[offset] = initial + delta;
+    }, { passive: false });
 }
 
 function home() {
-    if (!dialog || !state || currentScan) return;
+    if (!dialog) return;
     const area = screen('档案');
+    if (!bloomEnabled() || !state) {
+        const empty = el('div', '', 'bl-empty');
+        empty.append(el('div', '✧', 'bl-bloom'), el('strong', bloomEnabled() ? '请先打开一段聊天' : '开花啦已关闭'));
+        if (!bloomEnabled()) empty.append(el('div', '所有聊天已暂停提取和召回。'), el('div', '档案和设置已保留。'));
+        area.append(empty);
+        dialog.querySelector('.bl-stop').hidden = true;
+        return;
+    }
     const rows = rowsNow();
     const valid = sync(state, rows);
     const tabs = el('div', '', 'bl-tabs');
@@ -173,7 +227,13 @@ function home() {
     const plus = button('＋', () => categoryPage(category()), 'bl-plus');
     plus.setAttribute('aria-label','添加分类');
     area.append(line(tabs, plus));
-    requestAnimationFrame(() => tabs.querySelector('.bl-active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
+    followTouch(tabs, true);
+    requestAnimationFrame(() => {
+        if (!tabs.isConnected) return;
+        const tab = tabs.querySelector('.bl-active').getBoundingClientRect();
+        const edge = tabs.getBoundingClientRect();
+        tabs.scrollLeft = Math.max(0, tab.right - edge.right + 14);
+    });
     const scope = (current ? [current] : state.categories).filter(c => c.enabled);
     const count = jobs(state, rows, scope, 'new').length;
     if (current) {
@@ -189,6 +249,7 @@ function home() {
     search.value = query;
     search.setAttribute('aria-label', '搜索档案');
     const list = el('div', '', 'bl-list');
+    followTouch(list);
     const actions = el('div', '', 'bl-actions');
     let multi = selected.size > 0;
     const records = () => state.records.filter(r => (!active || active === r.cat) &&
@@ -558,6 +619,7 @@ function rangePage(scope) {
 }
 
 function startScan(original, scope, range, automatic = false) {
+    if (!bloomEnabled()) return;
     scope = scope.filter(c => c.enabled);
     if (!scope.length) return notice('请先开启要扫描的分类。',true);
     const { address, model } = prefs();
@@ -623,7 +685,9 @@ function startScan(original, scope, range, automatic = false) {
 
 function scheduleScan() {
     clearTimeout(autoTimer);
+    if (!bloomEnabled()) return;
     autoTimer = setTimeout(() => {
+        if (!bloomEnabled()) return;
         const book = ctx().chatMetadata?.bloomArchive;
         if (!book || book.schema !== 3 || !book.auto || book.owner !== owner() || busy || (dialog && mode !== '档案')) return;
         const rows = rowsNow(book);
@@ -638,9 +702,8 @@ function scheduleScan() {
 
 function open() {
     if (dialog?.open) return;
-    if (busy) return window.toastr?.info('正在处理上一项操作，请稍候。', '开花啦');
-    state = archive();
-    if (!state) return window.toastr?.info('先打开一段聊天。', '开花啦');
+    if (busy && !currentScan) return window.toastr?.info('正在处理上一项操作，请稍候。', '开花啦');
+    state = currentScan ? ctx().chatMetadata?.bloomArchive : archive();
     query = active = lastReport = '';
     selected.clear();
     const shell = el('dialog', '', 'bl-shell');
@@ -658,12 +721,15 @@ function open() {
     const header = el('header');
     const back = button('‹ 返回', () => { if (!busy) home(); }, 'bl-back');
     const stop = button('停止', () => currentScan?.abort(), 'bl-stop');
-    stop.hidden = true;
+    stop.hidden = !currentScan;
+    const power = switchButton('开花啦总开关', bloomEnabled(), togglePower);
+    power.classList.add('bl-power');
+    power.title = '所有聊天的提取和召回';
     const closeButton = button('×', () => shell.close(), 'bl-close');
     closeButton.setAttribute('aria-label', '关闭');
     const star = el('span', '✦', 'bl-flower');
     star.setAttribute('aria-hidden', 'true');
-    header.append(back, star, el('strong', '开花啦', 'bl-title'), stop,
+    header.append(back, star, el('strong', '开花啦', 'bl-title'), power, stop,
         button('设置', settingsPage, 'bl-settings'), closeButton);
     const bar = el('div', '', 'bl-notice');
     bar.setAttribute('role', 'status');
@@ -674,7 +740,9 @@ function open() {
     }, { once: true });
     document.body.append(shell);
     home();
+    shell.querySelector('fieldset').disabled = busy;
     shell.showModal();
+    if (currentScan) notice('正在扫描…');
     if (!ctx().eventTypes.CHAT_COMPLETION_PROMPT_READY) notice('当前酒馆缺少聊天补全读取接口。',true);
 }
 
@@ -708,7 +776,7 @@ function init() {
     for (const type of [eventTypes.MESSAGE_DELETED,eventTypes.MESSAGE_SWIPED,eventTypes.MESSAGE_EDITED].filter(Boolean)) {
         eventSource.on(type, () => {
             currentScan?.abort();
-            if (dialog?.open && mode === '档案' && !busy && state === ctx().chatMetadata?.bloomArchive) home();
+            if (bloomEnabled() && dialog?.open && mode === '档案' && !busy && state === ctx().chatMetadata?.bloomArchive) home();
         });
     }
     eventSource.on(eventTypes.CHAT_CHANGED, () => {
