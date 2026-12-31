@@ -2,6 +2,7 @@ import { fresh, migrate, uid, floors, sync, contextBlocks, insertBlocks } from '
 
 export const ctx = () => SillyTavern.getContext();
 export const prefs = () => ctx().extensionSettings.bloomArchive ??= { templates: [] };
+export const bloomEnabled = () => ctx().extensionSettings?.bloomArchive?.enabled !== false;
 let session = { address: '', token: '' };
 
 export function keyFor(address) {
@@ -31,6 +32,7 @@ async function post(path, body, signal) {
 }
 
 export async function api(address, token, model, messages, signal) {
+    if (!bloomEnabled()) throw Error('开花啦已关闭');
     if (!token) throw Error('请在设置中填写独立 API Key，刷新后需重新填写。');
     const body = {
         chat_completion_source: 'custom', custom_url: baseUrl(address),
@@ -56,6 +58,7 @@ export function owner() {
 }
 
 export function archive() {
+    if (!bloomEnabled()) return null;
     const current = owner();
     if (!current) return null;
     const meta = ctx().chatMetadata;
@@ -75,7 +78,7 @@ export function archive() {
 
 const sent = new WeakSet();
 export function onPrompt(event) {
-    if (event?.dryRun || !Array.isArray(event?.chat) || sent.has(event.chat)) return;
+    if (!bloomEnabled() || event?.dryRun || !Array.isArray(event?.chat) || sent.has(event.chat)) return;
     try {
         const c = ctx();
         const s = c.chatMetadata?.bloomArchive;
