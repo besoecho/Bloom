@@ -219,7 +219,7 @@ function home() {
         list.replaceChildren();
         if (!matches.length) {
             const empty = el('div', '', 'bl-empty');
-            empty.append(el('div', '✿', 'bl-bloom'), el('strong', query ? '没有找到这份档案' : '故事从这里开花'),
+            empty.append(el('div', '✧', 'bl-bloom'), el('strong', query ? '没有找到这份档案' : '故事从这里开花'),
                 el('div', query ? '换个词试试' : '扫描剧情，或手写第一份档案。'));
             if (!query && !prefs().address) empty.append(button('设置独立 API', settingsPage));
             list.append(empty);
@@ -248,7 +248,14 @@ function home() {
                 details.hidden = !details.hidden;
                 title.setAttribute('aria-expanded', String(!details.hidden));
             }, 'bl-name');
-            const label = el('span');
+            if (!current) {
+                const shortName = cat.name === '地图' ? '地点' : cat.name === '重要约定' ? '约定' : cat.name;
+                const badge = el('span', shortName, 'bl-kind');
+                badge.title = cat.name;
+                badge.setAttribute('aria-label', cat.name);
+                title.append(badge);
+            }
+            const label = el('span', '', 'bl-caption');
             label.append(el('strong', r.name));
             if (r.hint || r.owner) label.append(el('span', '（' + (r.hint || r.owner) + '）', 'bl-hint'));
             title.append(label);
@@ -638,6 +645,15 @@ function open() {
     selected.clear();
     const shell = el('dialog', '', 'bl-shell');
     dialog = shell;
+    // Pick up the active chat theme, including themes scoped to message paragraphs.
+    const sample = document.querySelector('#chat .mes:not(.is_system) .mes_text p')
+        ?? document.querySelector('#chat .mes_text');
+    if (sample) {
+        const font = getComputedStyle(sample);
+        shell.style.setProperty('--bl-family', font.fontFamily);
+        shell.style.setProperty('--bl-size', font.fontSize);
+        shell.style.setProperty('--bl-spacing', font.letterSpacing);
+    }
     shell.setAttribute('aria-label', '开花啦 · 剧情档案');
     const header = el('header');
     const back = button('‹ 返回', () => { if (!busy) home(); }, 'bl-back');
@@ -645,7 +661,9 @@ function open() {
     stop.hidden = true;
     const closeButton = button('×', () => shell.close(), 'bl-close');
     closeButton.setAttribute('aria-label', '关闭');
-    header.append(back, el('span', '✿', 'bl-flower'), el('strong', '开花啦', 'bl-title'), stop,
+    const star = el('span', '✦', 'bl-flower');
+    star.setAttribute('aria-hidden', 'true');
+    header.append(back, star, el('strong', '开花啦', 'bl-title'), stop,
         button('设置', settingsPage, 'bl-settings'), closeButton);
     const bar = el('div', '', 'bl-notice');
     bar.setAttribute('role', 'status');
