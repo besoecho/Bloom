@@ -60,11 +60,16 @@ export function archive() {
     if (!current) return null;
     const meta = ctx().chatMetadata;
     const state = meta.bloomArchive ??= fresh(current);
+    const upgrading = state.schema !== 3;
     migrate(state);
     if (state.owner !== current) {
         Object.assign(state, { owner: current, id: uid(), auto: false });
     }
     sync(state, floors(ctx().chat, state.plain));
+    if (upgrading) {
+        if (typeof ctx().saveMetadataDebounced === 'function') ctx().saveMetadataDebounced();
+        else save(state).catch(() => window.toastr?.warning('请重新打开聊天并保存分类设置。', '开花啦升级未保存'));
+    }
     return state;
 }
 
@@ -76,7 +81,7 @@ export function onPrompt(event) {
         const s = c.chatMetadata?.bloomArchive;
         if (!s || !owner() || event.chat === c.chat) return;
         // Reading during a generation must never rewrite chat messages or their metadata.
-        const view = s.schema === 2 ? { ...s } : migrate(structuredClone(s));
+        const view = s.schema === 3 ? { ...s } : migrate(structuredClone(s));
         if (!view.direct) return;
         const rows = floors(c.chat, view.plain);
         sync(view, rows);

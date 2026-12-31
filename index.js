@@ -185,7 +185,7 @@ function home() {
     if (!state.direct) area.append(button(state.legacy ? '旧版已写入世界书 · 直读暂停，点此设置' : '模型直读已暂停 · 前往设置',settingsPage,'bl-warning'));
     const search = el('input');
     search.type = 'search';
-    search.placeholder = '搜名字、关系、地点…';
+    search.placeholder = '搜人物、物品、约定…';
     search.value = query;
     search.setAttribute('aria-label', '搜索档案');
     const list = el('div', '', 'bl-list');
@@ -249,7 +249,7 @@ function home() {
                 title.setAttribute('aria-expanded', String(!details.hidden));
             }, 'bl-name');
             if (!current) {
-                const shortName = cat.name === '地图' ? '地点' : cat.name === '重要约定' ? '约定' : cat.name;
+                const shortName = cat.name === '重要约定' ? '约定' : cat.name;
                 const badge = el('span', shortName, 'bl-kind');
                 badge.title = cat.name;
                 badge.setAttribute('aria-label', cat.name);
@@ -625,7 +625,7 @@ function scheduleScan() {
     clearTimeout(autoTimer);
     autoTimer = setTimeout(() => {
         const book = ctx().chatMetadata?.bloomArchive;
-        if (!book || book.schema !== 2 || !book.auto || book.owner !== owner() || busy || (dialog && mode !== '档案')) return;
+        if (!book || book.schema !== 3 || !book.auto || book.owner !== owner() || busy || (dialog && mode !== '档案')) return;
         const rows = rowsNow(book);
         sync(book,rows);
         const scope = book.categories.filter(cat => cat.enabled);
@@ -718,6 +718,7 @@ function init() {
         if (ctx().chatMetadata?.bloomArchive) archive();
     });
     eventSource.on(eventTypes.GENERATION_ENDED, scheduleScan);
+    if (ctx().chatMetadata?.bloomArchive && owner()) archive();
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init, { once: true });
