@@ -1,5 +1,5 @@
 import { uid, copy, category, blank, floors, jobs, messages, applyScan, keywords, unique, contents, sync, manual, setFinished, versions, rule, rules, applyRules, contextBlocks } from './archive.js';
-import { ctx, owner, archive, check, save, saveWarning, canReload, reloadStored, prefs, bloomEnabled, api, keyFor, remember, baseUrl, onPrompt } from './tavern.js';
+import { ctx, owner, archive, check, save, saveWarning, canReload, reloadStored, prefs, bloomEnabled, api, keyFor, hasSessionKey, canRemember, remember, baseUrl, onPrompt } from './tavern.js';
 
 let dialog;
 let state;
@@ -132,7 +132,8 @@ function commit(edit, message = '已保存', after) {
         check(original);
         const snapshot = copy(original);
         try {
-            edit();
+            await edit();
+            check(original);
             sync(original);
             await save(original);
         } catch (err) {
@@ -604,17 +605,41 @@ function settingsPage() {
     const config = prefs();
     area.append(el('h3', '独立 API · OpenAI 兼容'));
     const address = field(area, '基础地址', config.address, 'url', 'https://…/v1');
-    const token = field(area, 'API Key · 刷新页面后重新填写', keyFor(address.value), 'password');
+    const token = field(area, 'API Key', '', 'password', '填写独立接口密钥');
+    token.autocomplete = 'new-password';
+    const keep = toggle(area, '在这台设备记住密钥', false);
+    const hint = el('small', '', 'bl-muted');
+    area.append(hint);
+    keep.disabled = !canRemember();
+    function describeKey() {
+        hint.textContent = keep.disabled ? '仅本次使用。请用 localhost 或 HTTPS 打开酒馆，并允许网站存储。'
+            : keep.checked ? '保存在这个浏览器。取消勾选并保存，可清除本机记录。'
+            : '仅本次使用，刷新后需要重新填写。';
+    }
+    describeKey();
+    // Never put a stored token in a form field. A blank field reuses it only
+    // for the exact configured API base. Ignore late reads after user edits.
+    let edited = false;
+    const ready = keyFor(address.value).then(key => {
+        if (!key || edited || !token.isConnected) return;
+        keep.checked = Boolean(config.keySlot && !hasSessionKey(config));
+        token.placeholder = keep.checked ? '本机已记住 · 留空保留' : '本次已填写 · 留空保留';
+        describeKey();
+    }).catch(error => {
+        if (!edited && token.isConnected) notice(explain(error), true);
+    });
     const model = field(area, '模型名称', config.model, 'text', '直接输入或获取模型后选择');
     const models = el('div', '', 'bl-models');
     const fetchButton = button('获取模型', async () => {
         const base = address.value;
-        const key = token.value.trim();
+        const typed = token.value.trim();
         fetchButton.disabled = true;
         models.replaceChildren();
         try {
+            const key = typed || await keyFor(baseUrl(base));
+            if (!token.isConnected || address.value !== base || token.value.trim() !== typed) return;
             const ids = await api(base, key);
-            if (!area.isConnected || address.value !== base || token.value.trim() !== key) return;
+            if (!token.isConnected || address.value !== base || token.value.trim() !== typed) return;
             const filter = field(models, '搜索模型', '', 'search');
             const list = el('div', '', 'bl-list');
             const show = () => {
@@ -629,10 +654,16 @@ function settingsPage() {
             models.append(list);
             show();
         } catch (error) {
-            if (area.isConnected) notice(explain(error), true);
+            if (token.isConnected) notice(explain(error), true);
         } finally { fetchButton.disabled = false; }
     });
-    address.oninput = () => { token.value = ''; models.replaceChildren(); };
+    address.oninput = () => {
+        edited = true;
+        token.value = '';
+        token.placeholder = '填写独立接口密钥';
+        models.replaceChildren();
+    };
+    keep.onchange = () => { edited = true; describeKey(); };
     token.oninput = () => models.replaceChildren();
     area.append(fetchButton, models, el('h3', '当前聊天'));
     const automatic = toggle(area, '自动扫描最近一组未扫楼层（不补扫旧楼）', state.auto);
@@ -650,13 +681,17 @@ function settingsPage() {
         if (preview.childElementCount) return preview.replaceChildren();
         previewPage(preview);
     }),preview);
-    area.append(button('保存设置', () => commit(() => {
+    area.append(button('保存设置', () => commit(async () => {
         const base = address.value.trim() ? baseUrl(address.value) : '';
         const settings = { auto:automatic.checked, interval:integer(interval,1,10000), batchSize:integer(batchSize,1,100),
             plain:plain.checked, direct:direct.checked, lookback:integer(lookback,1,200), budget:integer(budget,100,100000) };
-        if (settings.auto && (!base || !model.value.trim() || !token.value.trim())) throw Error('请先配置独立 API。');
-        remember(base,token.value.trim(),model.value.trim());
-        Object.assign(state,settings);
+        const original = state;
+        await ready;
+        const key = token.value.trim() || await keyFor(base);
+        check(original);
+        if (settings.auto && (!base || !model.value.trim() || !key)) throw Error('请先配置独立 API。');
+        await remember(base, key, model.value.trim(), keep.checked);
+        Object.assign(original, settings);
     }), 'bl-main'));
 }
 
@@ -696,12 +731,18 @@ function rangePage(scope) {
     }, 'bl-main'));
 }
 
-function startScan(original, scope, range, automatic = false) {
+async function startScan(original, scope, range, automatic = false) {
     if (!bloomEnabled()) return;
     scope = scope.filter(c => c.enabled);
     if (!scope.length) return notice('请先开启要扫描的分类。',true);
     const { address, model } = prefs();
-    if (!address || !model || !keyFor(address)) {
+    let key;
+    try {
+        key = await keyFor(address);
+        check(original);
+    } catch (error) { return notice(explain(error), true); }
+    if (!bloomEnabled() || busy) return;
+    if (!address || !model || !key) {
         if (!automatic) settingsPage();
         return notice('请先填写独立接口、密钥和模型。',true);
     }
@@ -729,7 +770,7 @@ function startScan(original, scope, range, automatic = false) {
                 const timeout = setTimeout(() => controller.abort(),180000);
                 let answer;
                 try {
-                    answer = await api(address,keyFor(address),model,messages(original,scope,part,ctx()),controller.signal);
+                    answer = await api(address,key,model,messages(original,scope,part,ctx()),controller.signal);
                 } finally { clearTimeout(timeout); }
                 check(original);
                 controller.signal.throwIfAborted();

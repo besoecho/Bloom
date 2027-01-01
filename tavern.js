@@ -3,15 +3,79 @@ import { fresh, migrate, uid, floors, sync, contextBlocks, insertBlocks } from '
 export const ctx = () => SillyTavern.getContext();
 export const prefs = () => ctx().extensionSettings.bloomArchive ??= { templates: [] };
 export const bloomEnabled = () => ctx().extensionSettings?.bloomArchive?.enabled !== false;
-let session = { address: '', token: '' };
-
-export function keyFor(address) {
-    return session.address === address ? session.token : '';
+// Only a random account slot is saved in extensionSettings. The encrypted
+// token and non-exportable CryptoKey stay in this browser's origin storage.
+let session;
+const encode = text => new TextEncoder().encode(text);
+export function canRemember() {
+    try { return Boolean(globalThis.crypto?.subtle && globalThis.indexedDB); }
+    catch { return false; }
 }
 
-export function remember(address, token, model) {
-    session = { address, token };
-    Object.assign(prefs(), { address, model });
+async function localKey(mode, operation) {
+    const db = await new Promise((resolve, reject) => {
+        const request = indexedDB.open('bloom-api-keys', 1);
+        request.onupgradeneeded = () => request.result.createObjectStore('keys');
+        request.onerror = () => reject(request.error);
+        request.onsuccess = () => resolve(request.result);
+    });
+    try {
+        return await new Promise((resolve, reject) => {
+            const tx = db.transaction('keys', mode);
+            const request = operation(tx.objectStore('keys'));
+            tx.oncomplete = () => resolve(request.result);
+            tx.onabort = () => reject(tx.error);
+        });
+    } finally { db.close(); }
+}
+
+function keyParams(slot, address, iv) {
+    return { name: 'AES-GCM', iv, additionalData: encode(JSON.stringify([slot, address])) };
+}
+
+export const hasSessionKey = config => session?.config === config && session?.address === config?.address && !!session?.token;
+
+export async function keyFor(address) {
+    const config = prefs();
+    if (!address || address !== config.address) return '';
+    if (hasSessionKey(config)) return session.token;
+    const slot = config.keySlot;
+    if (!slot || !canRemember()) return '';
+    try {
+        const entry = await localKey('readonly', store => store.get(slot));
+        if (entry?.address !== address) return '';
+        const plain = await crypto.subtle.decrypt(keyParams(slot, address, entry.iv), entry.key, entry.cipher);
+        if (prefs() !== config || config.address !== address || config.keySlot !== slot) return '';
+        return new TextDecoder().decode(plain);
+    } catch {
+        throw Error('无法读取本机密钥，请重新填写 API Key 并保存。');
+    }
+}
+
+export async function remember(address, token, model, persist = false) {
+    const config = prefs();
+    let slot = config.keySlot;
+    if (token && !address) throw Error('请先填写基础地址。');
+    if (persist && (!address || !token)) throw Error('请先填写基础地址和 API Key。');
+    if (persist) {
+        if (!canRemember()) throw Error('请用本机 localhost 或 HTTPS 打开酒馆，或取消记住密钥。');
+        slot ||= uid();
+        try {
+            const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+            const iv = crypto.getRandomValues(new Uint8Array(12));
+            const cipher = await crypto.subtle.encrypt(keyParams(slot, address, iv), key, encode(token));
+            await localKey('readwrite', store => store.put({ address, key, iv, cipher }, slot));
+        } catch {
+            throw Error('本机未能记住密钥，请允许网站存储，或取消勾选后仅本次使用。');
+        }
+    } else if (slot && canRemember()) {
+        try { await localKey('readwrite', store => store.delete(slot)); }
+        catch { throw Error('未能清除本机密钥，请检查浏览器的网站存储权限。'); }
+    }
+    if (prefs() !== config) throw Error('酒馆账号已变化，请重新打开设置。');
+    if (persist) config.keySlot = slot;
+    session = persist ? undefined : { config, address, token };
+    Object.assign(config, { address, model });
     ctx().saveSettingsDebounced();
 }
 
@@ -33,7 +97,7 @@ async function post(path, body, signal) {
 
 export async function api(address, token, model, messages, signal) {
     if (!bloomEnabled()) throw Error('开花啦已关闭');
-    if (!token) throw Error('请在设置中填写独立 API Key，刷新后需重新填写。');
+    if (!token) throw Error('请在设置中填写独立 API Key。');
     const body = {
         chat_completion_source: 'custom', custom_url: baseUrl(address),
         secret_id: 'bloom-session-only',

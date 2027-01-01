@@ -1,7 +1,7 @@
 // node persistence.test.mjs
 import assert from 'node:assert/strict';
 import { fresh, sync, floors, jobs, applyScan, manual, versions, blank } from './archive.js';
-import { archive, save, saveWarning, reloadStored, canReload } from './tavern.js';
+import { archive, save, saveWarning, reloadStored, canReload, keyFor, remember } from './tavern.js';
 
 const chat = Array.from({ length: 24 }, (_, i) => ({ name: 'A', mes: '<content>line ' + i + '</content>' }));
 const rows = floors(chat);
@@ -229,3 +229,19 @@ sync(reopened);
 assert.deepEqual(reopened.records.map(r => r.name), ['丙', '丁']);
 assert.equal(reopened.records[0].finished, true);
 console.log('PASS bulk deletion across categories and reload');
+
+// A session-only credential must stay out of settings, templates and chats.
+// No browser storage in Node. Opting into persistence must fail explicitly.
+const endpoint = 'https://example.invalid/v1';
+const testToken = 'session-only-test-value';
+ctx.saveSettingsDebounced = () => {};
+await remember(endpoint, testToken, 'test-model');
+assert.equal(await keyFor(endpoint), testToken);
+assert.equal(await keyFor(endpoint + '/other'), '');
+assert(!JSON.stringify(ctx.extensionSettings).includes(testToken));
+assert(!JSON.stringify(ctx.chatMetadata).includes(testToken));
+await assert.rejects(remember(endpoint, testToken, 'other', true), /localhost|HTTPS/);
+assert.equal(ctx.extensionSettings.bloomArchive.model, 'test-model');
+ctx.extensionSettings = structuredClone(ctx.extensionSettings);
+assert.equal(await keyFor(endpoint), '');
+console.log('PASS session isolation, endpoint binding, no plaintext fallback');
