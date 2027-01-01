@@ -218,6 +218,7 @@ function home() {
     }
     const rows = rowsNow();
     const valid = sync(state, rows);
+    const pending = recoverable(state);
     const tabs = el('div', '', 'bl-tabs');
     const current = state.categories.find(c => c.id === active);
     if (!current) active = '';
@@ -259,8 +260,9 @@ function home() {
     followTouch(list);
     const actions = el('div', '', 'bl-actions');
     let multi = selected.size > 0;
-    const records = (finished = false) => state.records.filter(r => Boolean(r.finished) === finished && (!active || active === r.cat) &&
-        [r.name, r.hint, r.owner, r.fixed, r.dynamic, r.summary, ...r.keys].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
+    const inView = r => (!active || active === r.cat) &&
+        [r.name, r.hint, r.owner, r.fixed, r.dynamic, r.summary, ...r.keys].join(' ').toLowerCase().includes(query.trim().toLowerCase());
+    const records = (finished = false) => state.records.filter(r => Boolean(r.finished) === finished && inView(r));
 
     function updateActions() {
         const matches = records();
@@ -285,25 +287,19 @@ function home() {
     function refresh() {
         const matches = records();
         const finished = multi ? [] : records(true);
+        const review = multi ? [] : pending.filter(inView);
         list.replaceChildren();
-        if (!matches.length && !finished.length) {
+        if (!matches.length && !finished.length && !review.length) {
             const empty = el('div', '', 'bl-empty');
             empty.append(el('div', '✧', 'bl-bloom'), el('strong', query ? '没有找到这份档案' : '故事从这里开花'),
                 el('div', query ? '换个词试试' : '扫描剧情，或手写第一份档案。'));
-            if (!query && !active && !state.records.length) {
-                const hidden = recoverable(state);
-                if (hidden.length) {
-                    empty.replaceChildren(el('strong', '找到了 ' + hidden.length + ' 条历史档案'),
-                        el('div', '原楼层有变化，暂未用于回复。'),
-                        button('查看并找回', recoveryPage, 'bl-main'));
-                } else if (canReload(state) && ctx().chatMetadata.integrity) {
-                    empty.append(button('从当前聊天重新读取档案', reloadPage, 'bl-link'));
-                }
+            if (!multi && !query && !active && !state.records.length && canReload(state) && ctx().chatMetadata.integrity) {
+                empty.append(button('从当前聊天重新读取档案', reloadPage, 'bl-link'));
             }
             if (!query && !prefs().address && !empty.querySelector('button')) empty.append(button('设置独立 API', settingsPage));
             list.append(empty);
         }
-        function addCard(parent, r) {
+        function addCard(parent, r, reviewOnly = false) {
             const cat = state.categories.find(c => c.id === r.cat);
             const card = el('article');
             const top = line();
@@ -318,7 +314,7 @@ function home() {
                     updateActions();
                 };
                 top.append(pick);
-            } else if (r.finished || cat.name.toUpperCase() !== 'NPC') {
+            } else if (!reviewOnly && (r.finished || cat.name.toUpperCase() !== 'NPC')) {
                 const done = Boolean(r.finished);
                 const tick = button('', () => {
                     const offset = list.scrollTop;
@@ -340,7 +336,7 @@ function home() {
             details.hidden = true;
             const title = button('', () => {
                 if (multi) return top.querySelector('input').click();
-                if (!details.childElementCount) fillDetails(details, r, cat, valid);
+                if (!details.childElementCount) fillDetails(details, r, cat, valid, reviewOnly);
                 details.hidden = !details.hidden;
                 title.setAttribute('aria-expanded', String(!details.hidden));
             }, 'bl-name');
@@ -351,6 +347,7 @@ function home() {
                 badge.setAttribute('aria-label', cat.name);
                 title.append(badge);
             }
+            if (reviewOnly) title.append(el('span', '待核对', 'bl-kind bl-review'));
             const label = el('span', '', 'bl-caption');
             label.append(el('strong', r.name));
             if (r.hint || r.owner) label.append(el('span', '（' + (r.hint || r.owner) + '）', 'bl-hint'));
@@ -361,6 +358,10 @@ function home() {
             parent.append(card);
         }
         for (const r of matches.reverse()) addCard(list, r);
+        if (review.length) {
+            list.append(button('核对档案 · ' + review.length, () => recoveryPage(review), 'bl-link'));
+            for (const r of review.reverse()) addCard(list, r, true);
+        }
         if (finished.length) {
             const fold = el('details', '', 'bl-finished');
             fold.append(el('summary', '已结束 · ' + finished.length));
@@ -379,11 +380,17 @@ function home() {
     if (lastReport) notice(lastReport);
 }
 
-function fillDetails(box, r, cat, valid) {
+function fillDetails(box, r, cat, valid, reviewOnly) {
     const meta = [cat.name, r.owner, r.floor == null ? '手写' : '第 ' + r.floor + ' 楼'].filter(Boolean).join(' · ');
     box.append(el('strong', r.name + (r.hint ? '（' + r.hint + '）' : '')),el('small', meta,'bl-muted'));
     for (const [key, value] of [['固定信息',r.fixed],['动态信息',r.dynamic],['关键词',r.keys.join('、')]]) {
         if (value) box.append(el('b',key), el('p',value));
+    }
+    if (reviewOnly) {
+        box.append(el('small', '原楼层已变动或不可见，暂不发给模型。确认后按手动档案保留。', 'bl-muted'));
+        box.append(line(button('确认保留', () => restoreRecords([r]), 'bl-main'),
+            button('删除', () => deleteRecord(r), 'bl-danger')));
+        return;
     }
     const preview = el('details');
     preview.append(el('summary','模型读取摘要'),el('p',Array.from(contents(r)).slice(0,cat.limit).join('')));
@@ -562,7 +569,7 @@ function categoryPage(c) {
         query = '';
     }), 'bl-main'));
     if (exists) actions.prepend(button('删除分类', () => {
-        if (state.categories.length === 1 || state.records.some(r => r.cat === c.id)) return notice('至少保留一类，删除前先移出该类档案。',true);
+        if (state.categories.length === 1 || state.records.some(r => r.cat === c.id) || recoverable(state).some(r => r.cat === c.id)) return notice('至少保留一类，删除前请先处理该类档案，包括待核对条目。',true);
         if (confirm('删除空分类「' + c.name + '」？')) commit(() => {
             state.categories.splice(state.categories.indexOf(c),1);
         });
@@ -586,22 +593,25 @@ function reloadPage() {
     });
 }
 
-function recoveryPage() {
-    const area = screen('找回档案');
-    const candidates = recoverable(state);
-    area.append(el('p', '这些内容可能来自旧剧情。只勾选仍然有效的档案，找回后会按手动档案保存，不会覆盖现有条目或补扫。', 'bl-muted'));
+function restoreRecords(chosen) {
+    if (!chosen.length) return notice('请先选择要保留的档案。');
+    commit(() => {
+        sync(state, rowsNow());
+        const available = new Map(recoverable(state).map(r => [r.id, r]));
+        for (const r of chosen) {
+            if (JSON.stringify(available.get(r.id)) !== JSON.stringify(r)) throw Error('档案已变化，请返回后重新核对。');
+            manual(state, r);
+        }
+        query = '';
+    }, '已保留 ' + chosen.length + ' 条档案');
+}
+
+function recoveryPage(candidates) {
+    const area = screen('核对档案');
+    area.append(el('p', '原楼层已变动或不可见。这些档案暂不发给模型。只勾选仍然有效的内容，确认后按手动档案保留，无需重扫。', 'bl-muted'));
     const picks = new Map();
-    const restore = button('找回所选', () => {
-        const selectedIds = new Set([...picks].filter(([, input]) => input.checked).map(([id]) => id));
-        if (!selectedIds.size) return notice('请先选择要找回的档案。');
-        commit(() => {
-            sync(state, rowsNow());
-            const available = recoverable(state).filter(r => selectedIds.has(r.id));
-            if (available.length !== selectedIds.size) throw Error('档案已变化，请返回后重新选择。');
-            for (const r of available) manual(state, r);
-            query = active = '';
-        }, '已找回 ' + selectedIds.size + ' 条档案');
-    }, 'bl-main');
+    const restore = button('确认保留所选', () =>
+        restoreRecords(candidates.filter(r => picks.get(r.id).checked)), 'bl-main');
     area.append(line(button('全选 / 取消全选', () => {
         const next = [...picks.values()].some(input => !input.checked);
         for (const input of picks.values()) input.checked = next;
@@ -620,7 +630,7 @@ function settingsPage() {
     const area = screen('设置');
     const config = prefs();
     const hidden = recoverable(state);
-    if (hidden.length) area.append(button('查看并找回历史档案 · ' + hidden.length, recoveryPage));
+    if (hidden.length) area.append(button('核对档案 · ' + hidden.length, () => recoveryPage(hidden)));
     area.append(el('h3', '独立 API · OpenAI 兼容'));
     const address = field(area, '基础地址', config.address, 'url', 'https://…/v1');
     const token = field(area, 'API Key · 刷新页面后重新填写', keyFor(address.value), 'password');

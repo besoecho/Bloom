@@ -254,3 +254,4 @@ dialog.bl-shell, .bl-shell *, .bl-shell *::before, .bl-shell *::after {
 }
 .bl-shell .bl-finished > summary { font-size: .91em; color: var(--blue); padding: 7px 3px; }
 .bl-shell .bl-finished .bl-caption { color: var(--muted); }
+.bl-shell .bl-kind.bl-review { background: #fff2dc; color: #86581c; }

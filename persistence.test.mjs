@@ -16,7 +16,17 @@ book = JSON.parse(JSON.stringify(book));
 sync(book, floors(chat));
 assert.equal(book.records.length, 2);
 assert.equal(recoverable(book).length, 0);
+// Hiding an unrelated message must not suppress records from that batch or later ones.
 chat[1].is_system = true;
+sync(book, floors(chat));
+assert.equal(book.records.length, 2);
+assert.equal(recoverable(book).length, 0);
+assert.equal(jobs(book, floors(chat), book.categories, 'new').length, 0);
+chat[0].is_hidden = true;
+sync(book, floors(chat));
+assert.deepEqual(book.records.map(r => r.floor), [12]);
+assert.deepEqual(recoverable(book).map(r => r.floor), [0]);
+chat[12].is_system = true;
 sync(book, floors(chat));
 assert.equal(book.records.length, 0);
 const hidden = recoverable(book);
@@ -29,6 +39,8 @@ manual(book, hidden[1]);
 sync(book, floors(chat));
 assert.equal(book.records.length, 1);
 chat[1].is_system = false;
+chat[0].is_hidden = false;
+chat[12].is_system = false;
 sync(book, floors(chat));
 assert.equal(book.records.length, 1);
 assert.equal(recoverable(book).length, 0);
@@ -126,3 +138,48 @@ for (const type of ['重要约定', '物品', '逻辑']) {
     assert.equal(s.log.length, history);
 }
 console.log('PASS completed records, rescan, new events, prompt exclusion, restore');
+
+
+// A chat from 2.0.4 may load with only the two completed items in records.
+// Rebuild from its saved log alone, then edit a source or change a swipe.
+const testChat = Array.from({length: 36}, (_, n) => ({mes: 'story ' + n}));
+const all = floors(testChat);
+let history = fresh('test');
+const events = history.categories[2];
+sync(history, all);
+for (const start of [0, 12, 24]) {
+    const part = jobs(history, all.slice(start, start + 12), [events], 'new');
+    const records = [start, start + 6].map(floor => ({
+        floor, cat: events.id, name: 'event-' + floor, fixed: 'detail-' + floor + '!',
+    }));
+    history = applyScan(history, all, part, JSON.stringify({records})).next;
+}
+for (const r of history.records.slice(-2)) setFinished(history, r.id, true, all);
+history.records = history.records.filter(r => r.finished);
+history = JSON.parse(JSON.stringify(history));
+testChat[1].is_system = true;
+sync(history, floors(testChat));
+assert.equal(history.records.filter(r => !r.finished).length, 4);
+assert.equal(history.records.filter(r => r.finished).length, 2);
+testChat[6].mes = 'another reply';
+const edited = floors(testChat);
+sync(history, edited);
+assert.equal(history.records.filter(r => !r.finished).length, 3);
+assert.deepEqual(recoverable(history).map(r => r.floor), [6]);
+const pending = jobs(history, edited, [events], 'new');
+assert.deepEqual(pending.map(r => r.n), [6]);
+const injected = JSON.stringify(contextBlocks(history, edited));
+const extracted = JSON.stringify(messages(history, [events], pending, {}));
+for (const result of [injected, extracted]) {
+    assert(!result.includes('detail-6!'));
+    assert(!result.includes('detail-24!'));
+    assert(result.includes('detail-12!'));
+}
+history = applyScan(history, edited, pending, '{"records":[]}').next;
+sync(history, edited);
+assert.equal(recoverable(history).length, 1);
+sync(history, all);
+assert.equal(history.records.length, 6);
+assert.equal(recoverable(history).length, 0);
+assert.equal(history.records.filter(r => r.finished).length, 2);
+console.log('PASS two completed records, independent floors, safe review and swipe restoration');
