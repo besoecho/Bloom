@@ -237,3 +237,20 @@ dialog.bl-shell, .bl-shell *, .bl-shell *::before, .bl-shell *::after {
     .bl-shell button:not(.bl-name, .bl-close, .bl-plus) { padding-inline: 5px; font-size: min(.94em,12.5px); }
     .bl-shell .bl-actions button.bl-link { padding-inline: 1px; }
 }
+
+.bl-shell article .bl-row:has(> .bl-finish) { gap: 2px; }
+.bl-shell button.bl-finish {
+    display: grid; place-items: center; flex: 0 0 23px;
+    min-height: 22px; padding: 0; background: transparent; border: 0;
+}
+.bl-shell .bl-tick {
+    display: grid; place-items: center; width: 14px; height: 14px;
+    border: 1px solid #9badd0; border-radius: 4px; background: #fff;
+}
+.bl-shell .bl-finish[aria-checked=true] .bl-tick { background: #6982af; border-color: #6982af; }
+.bl-shell .bl-finish[aria-checked=true] .bl-tick::after {
+    content: ''; width: 4px; height: 8px; margin-top: -2px;
+    border: solid #fff; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+.bl-shell .bl-finished > summary { font-size: .91em; color: var(--blue); padding: 7px 3px; }
+.bl-shell .bl-finished .bl-caption { color: var(--muted); }

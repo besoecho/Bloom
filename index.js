@@ -1,5 +1,5 @@
-import { uid, copy, category, blank, floors, jobs, messages, applyScan, keywords, unique, contents, sync, manual, versions, rule, rules, applyRules, contextBlocks } from './archive.js';
-import { ctx, owner, archive, check, save, prefs, bloomEnabled, api, keyFor, remember, baseUrl, onPrompt } from './tavern.js';
+import { uid, copy, category, blank, floors, jobs, messages, applyScan, keywords, unique, contents, sync, manual, recoverable, setFinished, versions, rule, rules, applyRules, contextBlocks } from './archive.js';
+import { ctx, owner, archive, check, save, saveWarning, canReload, reloadStored, prefs, bloomEnabled, api, keyFor, remember, baseUrl, onPrompt } from './tavern.js';
 
 let dialog;
 let state;
@@ -144,7 +144,8 @@ function commit(edit, message = '已保存', after) {
             selected.clear();
             if (after) after();
             else home();
-            notice(message);
+            if (!saveWarning(original)) notice(message);
+            else if (mode !== '档案') notice('酒馆未确认保存，请返回档案页重试。', true);
         }
     });
 }
@@ -173,7 +174,10 @@ function togglePower() {
     ctx().saveSettingsDebounced();
     clearTimeout(autoTimer);
     if (!next) currentScan?.abort();
-    else state = archive();
+    else {
+        state = archive();
+        query = active = '';
+    }
     lastReport = '';
     selected.clear();
     home();
@@ -208,6 +212,9 @@ function home() {
         area.append(empty);
         dialog.querySelector('.bl-stop').hidden = true;
         return;
+    }
+    if (saveWarning(state)) {
+        area.append(button(saveWarning(state), () => commit(() => {}), 'bl-warning'));
     }
     const rows = rowsNow();
     const valid = sync(state, rows);
@@ -252,7 +259,7 @@ function home() {
     followTouch(list);
     const actions = el('div', '', 'bl-actions');
     let multi = selected.size > 0;
-    const records = () => state.records.filter(r => (!active || active === r.cat) &&
+    const records = (finished = false) => state.records.filter(r => Boolean(r.finished) === finished && (!active || active === r.cat) &&
         [r.name, r.hint, r.owner, r.fixed, r.dynamic, r.summary, ...r.keys].join(' ').toLowerCase().includes(query.trim().toLowerCase()));
 
     function updateActions() {
@@ -277,15 +284,26 @@ function home() {
 
     function refresh() {
         const matches = records();
+        const finished = multi ? [] : records(true);
         list.replaceChildren();
-        if (!matches.length) {
+        if (!matches.length && !finished.length) {
             const empty = el('div', '', 'bl-empty');
             empty.append(el('div', '✧', 'bl-bloom'), el('strong', query ? '没有找到这份档案' : '故事从这里开花'),
                 el('div', query ? '换个词试试' : '扫描剧情，或手写第一份档案。'));
-            if (!query && !prefs().address) empty.append(button('设置独立 API', settingsPage));
+            if (!query && !active && !state.records.length) {
+                const hidden = recoverable(state);
+                if (hidden.length) {
+                    empty.replaceChildren(el('strong', '找到了 ' + hidden.length + ' 条历史档案'),
+                        el('div', '原楼层有变化，暂未用于回复。'),
+                        button('查看并找回', recoveryPage, 'bl-main'));
+                } else if (canReload(state) && ctx().chatMetadata.integrity) {
+                    empty.append(button('从当前聊天重新读取档案', reloadPage, 'bl-link'));
+                }
+            }
+            if (!query && !prefs().address && !empty.querySelector('button')) empty.append(button('设置独立 API', settingsPage));
             list.append(empty);
         }
-        for (const r of matches.reverse()) {
+        function addCard(parent, r) {
             const cat = state.categories.find(c => c.id === r.cat);
             const card = el('article');
             const top = line();
@@ -300,6 +318,23 @@ function home() {
                     updateActions();
                 };
                 top.append(pick);
+            } else if (r.finished || cat.name.toUpperCase() !== 'NPC') {
+                const done = Boolean(r.finished);
+                const tick = button('', () => {
+                    const offset = list.scrollTop;
+                    commit(() => setFinished(state, r.id, !done, rowsNow()),
+                        done ? '已恢复' : '已结束 · 可在列表下方取消勾选', () => {
+                            home();
+                            const next = dialog.querySelector('.bl-list');
+                            if (next) next.scrollTop = offset;
+                        });
+                }, 'bl-finish');
+                tick.setAttribute('role', 'checkbox');
+                tick.setAttribute('aria-checked', String(done));
+                tick.setAttribute('aria-label', (done ? '恢复 ' : '标记已结束 ') + r.name);
+                tick.title = done ? '恢复' : '标记已结束，停止提取和召回';
+                tick.append(el('span', '', 'bl-tick'));
+                top.append(tick);
             }
             const details = el('div', '', 'bl-details');
             details.hidden = true;
@@ -323,7 +358,18 @@ function home() {
             title.setAttribute('aria-expanded', 'false');
             top.append(title);
             card.append(top, details);
-            list.append(card);
+            parent.append(card);
+        }
+        for (const r of matches.reverse()) addCard(list, r);
+        if (finished.length) {
+            const fold = el('details', '', 'bl-finished');
+            fold.append(el('summary', '已结束 · ' + finished.length));
+            const render = () => {
+                if (fold.childElementCount === 1) for (const r of finished) addCard(fold, r);
+            };
+            fold.ontoggle = () => { if (fold.open) render(); };
+            if (query.trim()) { render(); fold.open = true; }
+            list.append(fold);
         }
         updateActions();
     }
@@ -343,6 +389,10 @@ function fillDetails(box, r, cat, valid) {
     preview.append(el('summary','模型读取摘要'),el('p',Array.from(contents(r)).slice(0,cat.limit).join('')));
     if (!r.fixed && !r.dynamic) preview.open = true;
     box.append(preview);
+    if (r.finished) {
+        box.append(el('small', '已停止提取和召回，取消勾选即可恢复。', 'bl-muted'));
+        return;
+    }
     const older = versions(state,r.id,valid).slice(1);
     if (older.length) {
         const history = el('details');
@@ -393,7 +443,7 @@ function recordPage(original, merged = []) {
             fixed: fixed.value.trim(), dynamic: dynamic.value.trim(), summary: summary.value.trim(), locked: locked.checked };
         if (initialSummary === summary.value && (r.fixed !== original.fixed || r.dynamic !== original.dynamic)) r.summary = '';
         if (!r.name || !(r.fixed || r.dynamic || r.summary)) throw Error('请填写名称和档案内容。');
-        if (state.records.some(x => x.id !== r.id && !merged.includes(x.id) && x.cat === r.cat && x.name === r.name)) throw Error('同类已有同名档案。');
+        if (state.records.some(x => x.id !== r.id && !merged.includes(x.id) && x.cat === r.cat && x.name === r.name)) throw Error('同类已有同名档案，请同时查看「已结束」。');
         manual(state, r, merged.filter(id => id !== r.id));
         active = r.cat;
         query = '';
@@ -520,10 +570,57 @@ function categoryPage(c) {
     area.append(actions);
 }
 
+function reloadPage() {
+    const original = state;
+    const panel = dialog;
+    return run(async () => {
+        notice('正在读取这段聊天保存的档案…');
+        const stored = await reloadStored(original);
+        if (!bloomEnabled() || panel !== dialog || state !== original) return;
+        if (!stored) return notice('这段聊天里没有找到可重新读取的档案。');
+        state = stored;
+        lastReport = query = active = '';
+        selected.clear();
+        home();
+        notice('已从当前聊天重新读取档案。');
+    });
+}
+
+function recoveryPage() {
+    const area = screen('找回档案');
+    const candidates = recoverable(state);
+    area.append(el('p', '这些内容可能来自旧剧情。只勾选仍然有效的档案，找回后会按手动档案保存，不会覆盖现有条目或补扫。', 'bl-muted'));
+    const picks = new Map();
+    const restore = button('找回所选', () => {
+        const selectedIds = new Set([...picks].filter(([, input]) => input.checked).map(([id]) => id));
+        if (!selectedIds.size) return notice('请先选择要找回的档案。');
+        commit(() => {
+            sync(state, rowsNow());
+            const available = recoverable(state).filter(r => selectedIds.has(r.id));
+            if (available.length !== selectedIds.size) throw Error('档案已变化，请返回后重新选择。');
+            for (const r of available) manual(state, r);
+            query = active = '';
+        }, '已找回 ' + selectedIds.size + ' 条档案');
+    }, 'bl-main');
+    area.append(line(button('全选 / 取消全选', () => {
+        const next = [...picks.values()].some(input => !input.checked);
+        for (const input of picks.values()) input.checked = next;
+    }), restore));
+    for (const r of candidates) {
+        const box = el('div', '', 'bl-details');
+        const cat = state.categories.find(c => c.id === r.cat);
+        picks.set(r.id, toggle(box, cat.name + ' · ' + r.name, false));
+        box.append(el('p', unique([[r.fixed, r.dynamic].filter(Boolean).join('\n'), r.summary]).join('\n')));
+        area.append(box);
+    }
+}
+
 function settingsPage() {
     if (busy) return;
     const area = screen('设置');
     const config = prefs();
+    const hidden = recoverable(state);
+    if (hidden.length) area.append(button('查看并找回历史档案 · ' + hidden.length, recoveryPage));
     area.append(el('h3', '独立 API · OpenAI 兼容'));
     const address = field(area, '基础地址', config.address, 'url', 'https://…/v1');
     const token = field(area, 'API Key · 刷新页面后重新填写', keyFor(address.value), 'password');
@@ -627,6 +724,7 @@ function startScan(original, scope, range, automatic = false) {
         if (!automatic) settingsPage();
         return notice('请先填写独立接口、密钥和模型。',true);
     }
+    if (saveWarning(original)) return notice(saveWarning(original), true);
     return run(async () => {
         check(original);
         const rows = rowsNow(original);
@@ -646,7 +744,7 @@ function startScan(original, scope, range, automatic = false) {
         try {
             for (let i = 0; i < work.length; i += size) {
                 const part = work.slice(i,i+size);
-                notice('正在扫描第 ' + (i / size + 1) + ' / ' + total + ' 批 · 已保存 ' + done + ' 楼');
+                notice('正在扫描第 ' + (i / size + 1) + ' / ' + total + ' 批 · 已处理 ' + done + ' 楼');
                 const timeout = setTimeout(() => controller.abort(),180000);
                 let answer;
                 try {
@@ -657,16 +755,15 @@ function startScan(original, scope, range, automatic = false) {
                 const latest = new Map(rowsNow(original).map(r => [r.n,r.stamp]));
                 if (rows.some(r => latest.get(r.n) !== r.stamp)) throw Error('扫描期间剧情有改动，请重新扫描。');
                 const result = applyScan(original,rows,part,answer);
-                const snapshot = { ...original };
                 Object.assign(original,result.next);
-                try { await save(original); }
-                catch (err) { Object.assign(original,snapshot); throw err; }
+                await save(original, i + size >= work.length);
+                if (saveWarning(original)) throw Error('本批扫描已完成，' + saveWarning(original));
                 done += part.length;
                 for (const id of result.changed) changed.add(id);
                 controller.signal.throwIfAborted();
             }
         } catch (e) {
-            throw Error(explain(e) + (done ? ' 已保存前 ' + done + ' 楼。' : ''));
+            throw Error(explain(e) + (done ? ' 已处理前 ' + done + ' 楼。' : ''));
         } finally {
             currentScan = null;
             if (dialog && state === original) {
@@ -689,7 +786,7 @@ function scheduleScan() {
     autoTimer = setTimeout(() => {
         if (!bloomEnabled()) return;
         const book = ctx().chatMetadata?.bloomArchive;
-        if (!book || book.schema !== 3 || !book.auto || book.owner !== owner() || busy || (dialog && mode !== '档案')) return;
+        if (!book || saveWarning(book) || book.schema !== 3 || !book.auto || book.owner !== owner() || busy || (dialog && mode !== '档案')) return;
         const rows = rowsNow(book);
         sync(book,rows);
         const scope = book.categories.filter(cat => cat.enabled);
