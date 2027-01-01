@@ -75,7 +75,7 @@ export function archive() {
     if (state.owner !== current) {
         Object.assign(state, { owner: current, id: uid(), auto: false });
     }
-    sync(state, floors(ctx().chat, state.plain));
+    sync(state);
     if (upgrading) {
         if (typeof ctx().saveMetadataDebounced === 'function') ctx().saveMetadataDebounced();
         else save(state).catch(() => window.toastr?.warning('请重新打开聊天并保存分类设置。', '开花啦升级未保存'));
@@ -94,7 +94,7 @@ export function onPrompt(event) {
         const view = s.schema === 3 ? { ...s } : migrate(structuredClone(s));
         if (!view.direct) return;
         const rows = floors(c.chat, view.plain);
-        sync(view, rows);
+        sync(view);
         const blocks = contextBlocks(view, rows);
         insertBlocks(event.chat, blocks);
         sent.add(event.chat);
@@ -150,7 +150,7 @@ export async function reloadStored(state) {
     check(state);
     if (!bloomEnabled() || !canReload(state) || ctx().chatMetadata.integrity !== integrity ||
         stored?.owner !== state.owner || stored.schema !== 3) return null;
-    sync(stored, floors(ctx().chat, stored.plain));
+    sync(stored);
     ctx().chatMetadata.bloomArchive = stored;
     return stored;
 }

@@ -174,16 +174,16 @@ export function jobs(state, rows, categories, range) {
 
 // Completion is a per-chat choice, independent of the current swipe and scan history.
 // Keep one snapshot while closed, not another version for every tap.
-export function setFinished(s, id, finished, rows) {
+export function setFinished(s, id, finished) {
     const r = s.records.find(item => item.id === id);
     if (!r || Boolean(r.finished) === finished) return;
     s.completed = (s.completed ?? []).filter(item => item.id !== id);
     if (finished) s.completed.push({ ...copy(r), finished: true });
-    sync(s, rows);
+    sync(s);
     if (!finished && !s.records.some(item => item.id === id)) {
-        // The source branch no longer exists. Reopen the explicitly chosen snapshot.
+        // A legacy completion may have only its saved snapshot.
         manual(s, { ...r, finished: false });
-        sync(s, rows);
+        sync(s);
     }
 }
 
@@ -284,69 +284,54 @@ export function applyScan(state, rows, work, output) {
     return { next, changed };
 }
 
-// The model gives each record a source floor. Check that floor independently:
-// batching controls request size, not the lifetime of unrelated records.
-// Invalid versions stay in the log and are shown separately for review.
-export function sync(s, rows) {
+// Floor stamps only determine what to scan next. The chat's saved changes
+// remain authoritative even when no original messages are currently readable.
+export function sync(s) {
     if (!s.base) s.base = { records: copy(s.records), seen: copy(s.seen) };
-    const stamps = new Map(rows.map(r => [r.n, r.stamp]));
-    const matches = ([n, v]) => stamps.get(n) === v;
-    const visible = new Map();
-    const valid = new Set();
-    const heads = {};
     const seen = copy(s.base.seen);
-    for (const r of s.base.records) {
-        if (!r.origin || matches(r.origin)) visible.set(r.id, r);
-    }
+    const heads = {};
     for (const b of s.batches) {
-        const matched = b.marks.filter(matches);
-        if (!matched.length) continue;
         heads[b.cat] = b.id;
-        if (matched.length === b.marks.length) valid.add(b.id);
-        for (const [n, stamp] of matched) {
-            (seen[b.cat] ??= {})[n] = stamp;
-            if (!valid.has(b.id)) valid.add(b.id + '/' + n);
-        }
+        for (const [n, stamp] of b.marks) (seen[b.cat] ??= {})[n] = stamp;
     }
-    s.records = replay(s, visible, valid);
-    s.heads = heads;
     s.seen = seen;
-    return valid;
-}
+    s.heads = heads;
 
-function applies(change, valid) {
-    return !change.batch || !valid || valid.has(change.batch) ||
-        valid.has(change.batch + '/' + change.record?.floor);
-}
-
-function replay(s, visible, valid) {
+    const visible = new Map();
+    const names = new Map();
+    // Match the editor’s exact-name rule. Manual entries differing in case
+    // or spacing must not disappear just because the scanner normalizes them.
+    const key = r => JSON.stringify([r.cat, r.name]);
+    function remove(id) {
+        const r = visible.get(id);
+        if (r && names.get(key(r)) === id) names.delete(key(r));
+        visible.delete(id);
+    }
+    function put(r, scanned = false) {
+        // Older swipes could scan the same entry under different IDs. Resolve
+        // collisions during replay so deleting the replacement stays final.
+        const previous = visible.get(r.id);
+        const name = key(r);
+        const other = names.get(name);
+        if (other && other !== r.id) {
+            if (scanned && visible.get(other)?.locked) return;
+            remove(other);
+        }
+        if (previous && names.get(key(previous)) === r.id) names.delete(key(previous));
+        names.set(name, r.id);
+        visible.set(r.id, r);
+    }
+    for (const r of s.base.records) put(r);
     for (const change of s.log) {
-        if (!applies(change, valid)) continue;
         if (change.lockId) {
             const r = visible.get(change.lockId);
             if (r) visible.set(r.id, { ...r, locked: change.locked });
-        } else if (change.remove) visible.delete(change.remove);
-        else visible.set(change.record.id, change.record);
+        } else if (change.remove) remove(change.remove);
+        else put(change.record, Boolean(change.batch));
     }
-    for (const r of s.completed ?? []) visible.set(r.id, r);
+    for (const r of s.completed ?? []) put(r);
     const existing = new Set(s.categories.map(c => c.id));
-    return copy([...visible.values()].filter(r => existing.has(r.cat)));
-}
-
-// Include previous paths even after a rescan starts a new one. Always replay
-// explicit removals, edits, locks and completions. This list is UI-only.
-export function recoverable(s) {
-    const visible = new Map((s.base?.records ?? []).map(r => [r.id, r]));
-    const ids = new Set(s.records.map(r => r.id));
-    const key = r => JSON.stringify([r.cat, normalize(r.name)]);
-    const names = new Set(s.records.map(key));
-    const pending = [];
-    for (const r of replay(s, visible, null).reverse()) {
-        if (ids.has(r.id) || names.has(key(r))) continue;
-        pending.push(r);
-        names.add(key(r));
-    }
-    return pending.reverse();
+    s.records = copy([...visible.values()].filter(r => existing.has(r.cat)));
 }
 
 export function manual(s, record, remove = []) {
@@ -359,9 +344,9 @@ export function manual(s, record, remove = []) {
     }
 }
 
-export function versions(s, id, valid) {
+export function versions(s, id) {
     const base = s.base.records.find(r => r.id === id);
-    const items = s.log.filter(x => x.record?.id === id && applies(x, valid)).map(x => x.record);
+    const items = s.log.filter(x => x.record?.id === id).map(x => x.record);
     if (base) items.unshift(base);
     if (base?.previous) items.unshift(base.previous);
     return items.reverse();

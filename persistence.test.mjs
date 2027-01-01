@@ -1,6 +1,6 @@
 // node persistence.test.mjs
 import assert from 'node:assert/strict';
-import { fresh, sync, floors, jobs, applyScan, manual, recoverable } from './archive.js';
+import { fresh, sync, floors, jobs, applyScan, manual, versions } from './archive.js';
 import { archive, save, saveWarning, reloadStored, canReload } from './tavern.js';
 
 const chat = Array.from({ length: 24 }, (_, i) => ({ name: 'A', mes: '<content>line ' + i + '</content>' }));
@@ -15,35 +15,26 @@ for (const i of [0, 12]) {
 book = JSON.parse(JSON.stringify(book));
 sync(book, floors(chat));
 assert.equal(book.records.length, 2);
-assert.equal(recoverable(book).length, 0);
 // Hiding an unrelated message must not suppress records from that batch or later ones.
 chat[1].is_system = true;
 sync(book, floors(chat));
 assert.equal(book.records.length, 2);
-assert.equal(recoverable(book).length, 0);
 assert.equal(jobs(book, floors(chat), book.categories, 'new').length, 0);
 chat[0].is_hidden = true;
 sync(book, floors(chat));
-assert.deepEqual(book.records.map(r => r.floor), [12]);
-assert.deepEqual(recoverable(book).map(r => r.floor), [0]);
+assert.deepEqual(book.records.map(r => r.floor), [0, 12]);
 chat[12].is_system = true;
-sync(book, floors(chat));
-assert.equal(book.records.length, 0);
-const hidden = recoverable(book);
+sync(book);
+const hidden = structuredClone(book.records);
 assert.equal(hidden.length, 2);
-assert.equal(book.records.length, 0);
 manual(book, null, [hidden[0].id]);
-sync(book, floors(chat));
-assert.equal(recoverable(book).length, 1);
-manual(book, hidden[1]);
-sync(book, floors(chat));
-assert.equal(book.records.length, 1);
+sync(book);
+assert.deepEqual(book.records, [hidden[1]]);
 chat[1].is_system = false;
 chat[0].is_hidden = false;
 chat[12].is_system = false;
 sync(book, floors(chat));
 assert.equal(book.records.length, 1);
-assert.equal(recoverable(book).length, 0);
 
 let stored, mode;
 let requests = 0;
@@ -98,7 +89,7 @@ assert.equal(await reloadStored(archive()), null);
 console.log('PASS reload, recovery, deletion, server verification, retry, group chat');
 
 const { category, contextBlocks, messages, setFinished } = await import('./archive.js');
-for (const type of ['重要约定', '物品', '逻辑']) {
+for (const type of ['重要约定', '物品', '逻辑', 'NPC']) {
     let s = fresh('test');
     s.categories.push(category('逻辑', '记录线索', 'always'));
     const cat = s.categories.find(c => c.name === type);
@@ -130,7 +121,7 @@ for (const type of ['重要约定', '物品', '逻辑']) {
     assert(JSON.stringify(contextBlocks(s, story)).includes('new detail'));
     sync(s, []);
     assert.equal(s.records[0].finished, true);
-    assert.equal(recoverable(s).some(r => r.id === id), false);
+    assert.equal(s.records.length, 2);
     sync(s, story);
     const history = s.log.length;
     setFinished(s, id, false, story);
@@ -164,22 +155,60 @@ assert.equal(history.records.filter(r => r.finished).length, 2);
 testChat[6].mes = 'another reply';
 const edited = floors(testChat);
 sync(history, edited);
-assert.equal(history.records.filter(r => !r.finished).length, 3);
-assert.deepEqual(recoverable(history).map(r => r.floor), [6]);
+assert.equal(history.records.filter(r => !r.finished).length, 4);
 const pending = jobs(history, edited, [events], 'new');
 assert.deepEqual(pending.map(r => r.n), [6]);
 const injected = JSON.stringify(contextBlocks(history, edited));
 const extracted = JSON.stringify(messages(history, [events], pending, {}));
 for (const result of [injected, extracted]) {
-    assert(!result.includes('detail-6!'));
+    assert(result.includes('detail-6!'));
     assert(!result.includes('detail-24!'));
     assert(result.includes('detail-12!'));
 }
 history = applyScan(history, edited, pending, '{"records":[]}').next;
 sync(history, edited);
-assert.equal(recoverable(history).length, 1);
-sync(history, all);
 assert.equal(history.records.length, 6);
-assert.equal(recoverable(history).length, 0);
+const original = history.records.find(r => r.floor === 6);
+const update = { ...original, fixed: 'updated', summary: 'updated' };
+const rescan = (state, item) => applyScan(state, edited, pending, JSON.stringify({records: [item]})).next;
+history = rescan(history, update);
+history.log.push({lockId: original.id, locked: true});
+sync(history);
+history = rescan(history, original);
+history = JSON.parse(JSON.stringify(history));
+sync(history);
+assert.equal(history.records.length, 6);
 assert.equal(history.records.filter(r => r.finished).length, 2);
-console.log('PASS two completed records, independent floors, safe review and swipe restoration');
+assert.equal(history.records.find(r => r.id === original.id).fixed, 'updated');
+assert.deepEqual(versions(history, original.id).map(r => r.fixed), ['updated', 'detail-6!']);
+assert.deepEqual(jobs(history, all, [events], 'new').map(r => r.n), [6]);
+assert.equal(jobs(history, edited, [events], 'new').length, 0);
+const snapshot = structuredClone(history.records);
+for (const rows of [[], all.slice(8), all, edited]) {
+    history = JSON.parse(JSON.stringify(history));
+    sync(history, rows);
+    assert.deepEqual(history.records, snapshot);
+}
+console.log('PASS retention, hidden sources, swipe, changed floors, rescan, locks and history');
+
+// Old swipes could produce two IDs for one event. Its explicit deletion
+// must not reveal a prior copy. Merged-away entries also stay removed.
+const duplicate = { ...snapshot[0], id: 'new-id', fixed: 'new version' };
+history.log.push({ batch: history.batches[0].id, record: duplicate });
+sync(history);
+assert.equal(history.records.filter(r => r.name === duplicate.name).length, 1);
+manual(history, null, [duplicate.id]);
+manual(history, { ...snapshot[2], name: 'merged' }, [snapshot[3].id]);
+sync(history);
+assert(!history.records.some(r => r.name === duplicate.name || r.id === snapshot[3].id));
+assert.equal(history.records.filter(r => r.finished).length, 2);
+console.log('PASS legacy duplicates, deletion and merge');
+
+const locked = history.records.find(r => r.locked);
+history.log.push({ batch: history.batches[0].id, record: { ...locked, id: 'other', locked: false } });
+manual(history, { ...locked, id: 'manual', name: locked.name.toUpperCase() });
+sync(history);
+assert.deepEqual(history.records.find(r => r.id === locked.id), locked);
+assert(history.records.some(r => r.id === 'manual'));
+assert(!history.records.some(r => r.id === 'other'));
+console.log('PASS locked and manually named entries');
