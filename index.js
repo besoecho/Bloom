@@ -280,7 +280,25 @@ function home() {
             refresh();
         }), el('small','已选 ' + selected.size, 'bl-muted'));
         if (selected.size > 1) actions.append(button('合并', mergePage, 'bl-main'));
-        actions.append(button('完成', () => { selected.clear(); multi = false; refresh(); }));
+        const remove = button('删除', deleteSelected, 'bl-danger');
+        remove.disabled = !selected.size;
+        actions.append(remove, button('完成', () => { selected.clear(); multi = false; refresh(); }));
+    }
+
+    function deleteSelected() {
+        const chosen = state.records.filter(r => !r.finished && selected.has(r.id));
+        if (!chosen.length || chosen.length !== selected.size) {
+            return notice('档案已变化，请重新选择。', true);
+        }
+        const hidden = chosen.filter(r => !inView(r)).length;
+        const locked = chosen.filter(r => r.locked).length;
+        const lines = ['删除选中的 ' + chosen.length + ' 条档案？'];
+        if (hidden) lines.push('其中 ' + hidden + ' 条不在当前搜索结果里。');
+        if (locked) lines.push('其中 ' + locked + ' 条已锁定。');
+        lines.push('删除后无法撤销，重扫时可能再次提取。');
+        if (!confirm(lines.join('\n'))) return;
+        const ids = chosen.map(r => r.id);
+        commit(() => manual(state, null, ids), '已删除 ' + ids.length + ' 条档案');
     }
 
     function refresh() {

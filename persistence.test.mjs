@@ -1,6 +1,6 @@
 // node persistence.test.mjs
 import assert from 'node:assert/strict';
-import { fresh, sync, floors, jobs, applyScan, manual, versions } from './archive.js';
+import { fresh, sync, floors, jobs, applyScan, manual, versions, blank } from './archive.js';
 import { archive, save, saveWarning, reloadStored, canReload } from './tavern.js';
 
 const chat = Array.from({ length: 24 }, (_, i) => ({ name: 'A', mes: '<content>line ' + i + '</content>' }));
@@ -212,3 +212,20 @@ assert.deepEqual(history.records.find(r => r.id === locked.id), locked);
 assert(history.records.some(r => r.id === 'manual'));
 assert(!history.records.some(r => r.id === 'other'));
 console.log('PASS locked and manually named entries');
+
+// A single bulk deletion can span categories. It leaves the other entries
+// and completed snapshots intact after the chat is saved and reopened.
+const bulk = fresh('bulk');
+sync(bulk);
+for (const [i, name] of ['甲', '乙', '丙', '丁'].entries()) {
+    manual(bulk, { ...blank(bulk.categories[i % 3].id), id: name, name, fixed: name, locked: i === 0 });
+}
+sync(bulk);
+setFinished(bulk, '丙', true);
+manual(bulk, null, ['甲', '乙']);
+sync(bulk);
+const reopened = JSON.parse(JSON.stringify(bulk));
+sync(reopened);
+assert.deepEqual(reopened.records.map(r => r.name), ['丙', '丁']);
+assert.equal(reopened.records[0].finished, true);
+console.log('PASS bulk deletion across categories and reload');
