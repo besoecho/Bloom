@@ -57,12 +57,19 @@ export function owner() {
     return id ? JSON.stringify([c.groupId ?? c.characters?.[c.characterId]?.avatar, id]) : '';
 }
 
+// Only a newly created, untouched placeholder may be replaced by a disk read.
+const placeholders = new WeakSet();
+
 export function archive() {
     if (!bloomEnabled()) return null;
     const current = owner();
     if (!current) return null;
     const meta = ctx().chatMetadata;
-    const state = meta.bloomArchive ??= fresh(current);
+    if (!meta.bloomArchive) {
+        meta.bloomArchive = fresh(current);
+        placeholders.add(meta.bloomArchive);
+    }
+    const state = meta.bloomArchive;
     const upgrading = state.schema !== 3;
     migrate(state);
     if (state.owner !== current) {
@@ -100,9 +107,70 @@ export function check(state) {
     if (owner() !== state.owner || ctx().chatMetadata.bloomArchive !== state) throw Error('聊天已切换，已停止本次操作。');
 }
 
-export async function save(state) {
+// SillyTavern may resolve saveMetadata even if a save timed out. Read back the
+// final revision from this chat, once per scan. Never force a chat overwrite.
+async function readStored(state) {
     check(state);
-    await ctx().saveMetadata();
-    check(state);
+    const c = ctx();
+    const id = c.getCurrentChatId();
+    const character = c.characters?.[c.characterId];
+    const group = Boolean(c.groupId);
+    const request = group ? { id } : {
+        avatar_url: character.avatar, ch_name: character.name, file_name: id,
+    };
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+        const data = await post(group ? 'chats/group/get' : 'chats/get', request, controller.signal);
+        check(state);
+        const meta = data?.[0]?.chat_metadata;
+        if (!meta || (c.chatMetadata.integrity && meta.integrity !== c.chatMetadata.integrity)) return null;
+        return meta.bloomArchive;
+    } finally {
+        clearTimeout(timeout);
+    }
 }
 
+async function confirmRevision(state) {
+    const saved = await readStored(state);
+    return saved?.id === state.id && saved.revision === state.revision &&
+        saved.log?.length === state.log.length && saved.batches?.length === state.batches.length &&
+        saved.records?.length === state.records.length &&
+        (saved.completed?.length ?? 0) === (state.completed?.length ?? 0);
+}
+
+export const canReload = state => placeholders.has(state) && !state.revision &&
+    !state.records.length && !state.log.length && !state.batches.length;
+
+export async function reloadStored(state) {
+    if (!canReload(state) || !bloomEnabled()) return null;
+    const integrity = ctx().chatMetadata.integrity;
+    if (!integrity) return null;
+    const stored = await readStored(state);
+    check(state);
+    if (!bloomEnabled() || !canReload(state) || ctx().chatMetadata.integrity !== integrity ||
+        stored?.owner !== state.owner || stored.schema !== 3) return null;
+    sync(stored, floors(ctx().chat, stored.plain));
+    ctx().chatMetadata.bloomArchive = stored;
+    return stored;
+}
+
+const warnings = new WeakMap();
+export const saveWarning = state => warnings.get(state) || '';
+
+export async function save(state, verify = true) {
+    check(state);
+    state.revision = uid();
+    const c = ctx();
+    let saved = false;
+    try {
+        await c.saveMetadata();
+        check(state);
+        saved = !verify || await confirmRevision(state);
+    } catch {
+        check(state);
+    }
+    check(state);
+    if (saved) warnings.delete(state);
+    else warnings.set(state, '酒馆未确认保存。请勿刷新，点这里重试保存。');
+}
