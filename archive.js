@@ -284,8 +284,9 @@ export function applyScan(state, rows, work, output) {
     return { next, changed };
 }
 
-// The log holds only changed records. A batch depends on the preceding batch
-// of its category. A swipe can return to an earlier path without destroying it.
+// The model gives each record a source floor. Check that floor independently:
+// batching controls request size, not the lifetime of unrelated records.
+// Invalid versions stay in the log and are shown separately for review.
 export function sync(s, rows) {
     if (!s.base) s.base = { records: copy(s.records), seen: copy(s.seen) };
     const stamps = new Map(rows.map(r => [r.n, r.stamp]));
@@ -298,10 +299,14 @@ export function sync(s, rows) {
         if (!r.origin || matches(r.origin)) visible.set(r.id, r);
     }
     for (const b of s.batches) {
-        if ((heads[b.cat] ?? null) !== b.parent || !b.marks.every(matches)) continue;
+        const matched = b.marks.filter(matches);
+        if (!matched.length) continue;
         heads[b.cat] = b.id;
-        valid.add(b.id);
-        for (const [n, stamp] of b.marks) (seen[b.cat] ??= {})[n] = stamp;
+        if (matched.length === b.marks.length) valid.add(b.id);
+        for (const [n, stamp] of matched) {
+            (seen[b.cat] ??= {})[n] = stamp;
+            if (!valid.has(b.id)) valid.add(b.id + '/' + n);
+        }
     }
     s.records = replay(s, visible, valid);
     s.heads = heads;
@@ -309,9 +314,14 @@ export function sync(s, rows) {
     return valid;
 }
 
+function applies(change, valid) {
+    return !change.batch || !valid || valid.has(change.batch) ||
+        valid.has(change.batch + '/' + change.record?.floor);
+}
+
 function replay(s, visible, valid) {
     for (const change of s.log) {
-        if (change.batch && !valid.has(change.batch)) continue;
+        if (!applies(change, valid)) continue;
         if (change.lockId) {
             const r = visible.get(change.lockId);
             if (r) visible.set(r.id, { ...r, locked: change.locked });
@@ -323,23 +333,20 @@ function replay(s, visible, valid) {
     return copy([...visible.values()].filter(r => existing.has(r.cat)));
 }
 
-// Preview the last scanned path of each category. Never inject this view or
-// advance scan progress. Replay manual removals, moves and locks as usual.
+// Include previous paths even after a rescan starts a new one. Always replay
+// explicit removals, edits, locks and completions. This list is UI-only.
 export function recoverable(s) {
-    const heads = new Map();
-    for (const b of s.batches) heads.set(b.cat, b.id);
-    const path = new Set();
-    for (let i = s.batches.length - 1; i >= 0; i--) {
-        const b = s.batches[i];
-        if (heads.get(b.cat) !== b.id) continue;
-        path.add(b.id);
-        heads.set(b.cat, b.parent);
-    }
     const visible = new Map((s.base?.records ?? []).map(r => [r.id, r]));
     const ids = new Set(s.records.map(r => r.id));
-    const names = new Set(s.records.map(r => JSON.stringify([r.cat, normalize(r.name)])));
-    return replay(s, visible, path).filter(r =>
-        !ids.has(r.id) && !names.has(JSON.stringify([r.cat, normalize(r.name)])));
+    const key = r => JSON.stringify([r.cat, normalize(r.name)]);
+    const names = new Set(s.records.map(key));
+    const pending = [];
+    for (const r of replay(s, visible, null).reverse()) {
+        if (ids.has(r.id) || names.has(key(r))) continue;
+        pending.push(r);
+        names.add(key(r));
+    }
+    return pending.reverse();
 }
 
 export function manual(s, record, remove = []) {
@@ -354,7 +361,7 @@ export function manual(s, record, remove = []) {
 
 export function versions(s, id, valid) {
     const base = s.base.records.find(r => r.id === id);
-    const items = s.log.filter(x => x.record?.id === id && (!x.batch || valid.has(x.batch))).map(x => x.record);
+    const items = s.log.filter(x => x.record?.id === id && applies(x, valid)).map(x => x.record);
     if (base) items.unshift(base);
     if (base?.previous) items.unshift(base.previous);
     return items.reverse();
